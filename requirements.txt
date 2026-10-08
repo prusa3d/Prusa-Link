@@ -1,4 +1,4 @@
-prusa.connect.sdk.printer @ git+https://github.com/prusa3d/Prusa-Connect-SDK-Printer.git@cb94c4f54879748ccf40b4ebeb459ca599e471cc
+prusa.connect.sdk.printer @ git+https://github.com/prusa3d/Prusa-Connect-SDK-Printer.git@264109d7bb195943dad3a8aea307c0a74262e9e6
 py-gcode-metadata
 pip>=22.2.0
 bidict~=0.22.1
