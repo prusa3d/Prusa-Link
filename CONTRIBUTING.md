@@ -49,8 +49,11 @@ pip install pylint~=2.17.7 'ruff~=0.16.10' pytest pytest-doctestplus \
     pytest-mypy pytest-cov mock
 ```
 
-`requirements.txt` installs `prusa-connect-sdk-printer` from GitHub at the
-pinned commit. Install also `gcode-metadata` from GitHub (see the workflow).
+`requirements.txt` installs `prusa-connect-sdk-printer` from GitHub and is
+the only place that says which SDK version to use; CI, the image builder and
+`setup.py` all take it from there. A development branch may point it to the
+SDK's `master` or to a specific commit. Install also `gcode-metadata` from
+GitHub (see the workflow).
 The system packages `libcap-dev` and `libturbojpeg` are needed too.
 
 **Checks** (all of them must pass):
