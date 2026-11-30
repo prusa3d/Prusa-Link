@@ -35,6 +35,8 @@ def test_storage_info(client, filesystem):
     assert local["print_files"] > 0
     assert sdcard["read_only"] is True
     assert sdcard["name"] == SD_STORAGE_NAME
+    assert local["type"] == "LOCAL"
+    assert sdcard["type"] == "SDCARD"
 
 
 def test_storage_info_nothing_attached(client, daemon):

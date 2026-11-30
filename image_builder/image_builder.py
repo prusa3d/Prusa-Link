@@ -475,7 +475,7 @@ def build_image():
         run_over_ssh(
             "pip install --break-system-packages git+https://"
             "github.com/prusa3d/Prusa-Connect-SDK-Printer.git"
-            "@feat/lazy-file-protocol",
+            "@cb94c4f54879748ccf40b4ebeb459ca599e471cc",
         )
         run_over_ssh(
             "pip install --break-system-packages git+https://"
