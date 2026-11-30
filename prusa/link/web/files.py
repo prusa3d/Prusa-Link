@@ -46,6 +46,10 @@ from .lib.files import (
 
 log = logging.getLogger(__name__)
 
+# The web frontend still expects the old type of the SD card storage, which
+# the SDK replaced with StorageType.SD_CARD. Keep it only for the web API.
+WEB_SDCARD_TYPE = 'SDCARD'
+
 
 @app.route('/api/v1/storage')
 @check_api_digest
@@ -58,7 +62,7 @@ def storage_info(req):
         'path': '/local',
         'available': False,
     }, {
-        'type': StorageType.SDCARD.value,
+        'type': WEB_SDCARD_TYPE,
         'path': '/sdcard',
         'available': False,
     }]
