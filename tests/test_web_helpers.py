@@ -66,6 +66,8 @@ def test_check_filename():
 @pytest.mark.parametrize(("name", "error"), [
     ("a" * 250 + ".gcode", conditions.FilenameTooLong),
     ("a\\b.gcode", conditions.ForbiddenCharacters),
+    ("dir/b.gcode", conditions.ForbiddenCharacters),
+    ("/tmp/b.gcode", conditions.ForbiddenCharacters),
     ("benchy.stl", conditions.NotSupportedFileType),
 ])
 def test_check_filename_invalid(name, error):
@@ -81,6 +83,29 @@ def test_check_foldername():
         files.check_foldername("f" * 300)
     with pytest.raises(conditions.ForbiddenCharacters):
         files.check_foldername("fo\\lder")
+
+
+@pytest.mark.parametrize(("path", "expected"), [
+    ("a.gcode", "/data/gcodes/a.gcode"),
+    ("/a/b.gcode", "/data/gcodes/a/b.gcode"),
+    ("/", "/data/gcodes"),
+    ("", "/data/gcodes"),
+    ("./a//b/", "/data/gcodes/a/b"),
+    ("a..b/..c", "/data/gcodes/a..b/..c"),
+])
+def test_storage_os_path(path, expected):
+    """The path stays in the storage"""
+    assert files.storage_os_path("/data/gcodes", path) == expected
+
+
+@pytest.mark.parametrize("path", [
+    "..", "../a.gcode", "/../a.gcode", "a/../../b.gcode", "a/..",
+    "../gcodes-other/a.gcode",
+])
+def test_storage_os_path_outside(path):
+    """The parent folder is refused, even if it ends up inside"""
+    with pytest.raises(conditions.InvalidPath):
+        files.storage_os_path("/data/gcodes", path)
 
 
 def test_check_os_path():
@@ -125,6 +150,8 @@ def test_partfilepath():
     cfg = SimpleNamespace(printer=SimpleNamespace(directory="/data/gcodes"))
     with patch.object(files, "app", SimpleNamespace(cfg=cfg)):
         assert files.partfilepath("a.gcode") == "/data/gcodes/.a.gcode.part"
+        assert files.partfilepath("../../a.gcode") == \
+            "/data/gcodes/.a.gcode.part"
 
 
 @pytest.mark.parametrize(("value", "expected"), [

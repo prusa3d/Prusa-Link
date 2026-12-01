@@ -14,6 +14,8 @@
     * Handle the SET_VALUE command for speed, flow and temperatures
     * Drop the gcode force option
     * Communicate with Connect over WebSocket instead of the previous protocol, for faster response times
+    * Validate file and folder paths the same way in all file endpoints, paths with .. get 400 Invalid Path
+    * Accept only G-code file names in the PUT upload, as the legacy upload does; hidden file names are refused
 
 0.8.1 (2024-06-28)
     * Add a v4l2 workaround so broken camera handles are disqualified from scan

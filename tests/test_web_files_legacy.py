@@ -106,6 +106,45 @@ def test_api_upload_to_folder_with_select(client, upload, gcodes, daemon):
     assert transfer.path == f"/{LOCAL}/new/dir/new.gcode"
 
 
+@pytest.mark.parametrize("path", ["..", "/../..", "/new/../../other"])
+def test_api_upload_outside_storage(client, upload, gcodes, daemon, path):
+    """The folder from the form must stay in the storage"""
+    response = post_file(client, name="other.gcode", fields={"path": path})
+    assert response.status == 400
+    assert not list(gcodes.parent.rglob("*other*"))
+    assert not list(gcodes.glob(".*.part"))
+    assert daemon.prusa_link.printer.transfer.type == \
+        TransferType.NO_TRANSFER
+
+
+@pytest.mark.parametrize("name", ["/outside/other.gcode",
+                                  "x/../../other.gcode"])
+def test_api_upload_file_name_with_folder(client, upload, gcodes, name):
+    """The file name must not contain a folder, not even an absolute one"""
+    if name.startswith("/"):
+        name = str(gcodes.parent) + name
+    assert post_file(client, name=name).status == 400
+    assert not list(gcodes.parent.rglob("*other*"))
+
+
+def test_api_upload_path_twice(client, upload, gcodes):
+    """Only the first path field is used"""
+    body, content_type = multipart({"path": "/first"},
+                                   {"file": ("new.gcode", b"G28\n")})
+    second = (b'------testboundary\r\nContent-Disposition: form-data; '
+              b'name="path"\r\n\r\n/second\r\n')
+    response = client.post("/api/files/local", body=second + body,
+                           content_type=content_type)
+    assert response.status == 201
+    assert (gcodes / "second" / "new.gcode").exists()
+
+
+def test_api_upload_hidden(client, upload, gcodes):
+    """Hidden files are not accepted"""
+    assert post_file(client, name=".hidden.gcode").status == 415
+    assert not (gcodes / ".hidden.gcode").exists()
+
+
 def test_api_upload_sdcard(client, upload):
     """The SD Card is read only"""
     assert post_file(client, storage="sdcard").status == 409
@@ -304,6 +343,29 @@ def test_api_delete_folder(client, filesystem, gcodes):
     assert not (gcodes / "sub").exists()
 
 
+@pytest.mark.parametrize("path", ["../outside", "x/../../outside"])
+def test_api_create_folder_outside_storage(client, filesystem, gcodes, path):
+    """No folder is created outside the storage"""
+    assert client.post(f"/api/folder/local/{path}").status == 400
+    assert not (gcodes.parent / "outside").exists()
+
+
+@pytest.mark.parametrize("path", ["../outside", "x/../../outside", ".", "/"])
+def test_api_delete_folder_outside_storage(client, filesystem, gcodes, path):
+    """Neither a folder outside the storage, nor the storage is removed"""
+    (gcodes.parent / "outside").mkdir()
+    # A wrong path must not remove anything real, e.g. the root folder
+    with patch.object(files_legacy, "rmtree") as rmtree:
+        assert client.delete(f"/api/folder/local/{path}").status == 400
+    rmtree.assert_not_called()
+
+
+def test_api_delete_folder_file(client, filesystem, gcodes):
+    """The file is not a folder"""
+    assert client.delete("/api/folder/local/a.gcode").status == 404
+    assert (gcodes / "a.gcode").exists()
+
+
 def test_api_delete_folder_unknown(client, filesystem):
     """Unknown folder"""
     assert client.delete("/api/folder/local/nothing").status == 404
@@ -355,6 +417,32 @@ def test_api_modify_unknown(client, filesystem, job):
     assert response.status == 404
 
 
+@pytest.mark.parametrize(("source", "destination"), [
+    ("../outside.gcode", "in.gcode"),
+    ("OUTSIDE", "in.gcode"),
+    ("a.gcode", "../outside/a.gcode"),
+    ("a.gcode", "x/../../moved.gcode"),
+    ("a.gcode", ""),
+    ("", "a.gcode"),
+])
+@pytest.mark.usefixtures("filesystem", "job")
+def test_api_modify_outside_storage(client, gcodes, source, destination):
+    """Nothing is moved from or to the outside of the storage"""
+    outside = gcodes.parent / "outside.gcode"
+    outside.write_text("keep")
+    if source == "OUTSIDE":
+        source = str(outside)
+    response = client.post("/api/modify/local",
+                           data={"source": source,
+                                 "destination": destination})
+    assert response.status in (400, 404)
+    assert outside.read_text() == "keep"
+    assert not (gcodes / "in.gcode").exists()
+    assert (gcodes / "a.gcode").exists()
+    assert not list(gcodes.parent.rglob("moved.gcode"))
+    assert not (gcodes.parent / "outside").exists()
+
+
 def test_api_modify_printed(client, filesystem, job, gcodes):
     """The printed file cannot be moved"""
     job.data.job_state = JobState.IN_PROGRESS
@@ -398,6 +486,18 @@ def test_api_download_url_invalid(client, filesystem, job):
 def test_api_download_url_forbidden(client, filesystem, job):
     """Forbidden characters in the path"""
     assert download(client, rename="a\\b").status == 400
+
+
+@pytest.mark.parametrize(("path", "rename"), [
+    ("../gcodes-other", ""),
+    ("sub/../..", ""),
+    ("", "../other"),
+])
+@pytest.mark.usefixtures("filesystem", "job")
+def test_api_download_url_outside_storage(client, daemon, path, rename):
+    """The download must stay in the storage"""
+    assert download(client, path=path, rename=rename).status == 400
+    daemon.prusa_link.printer.download_mgr.start.assert_not_called()
 
 
 def test_api_download_url_printed(client, filesystem, job):

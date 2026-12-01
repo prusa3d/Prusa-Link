@@ -5,7 +5,15 @@ from functools import wraps
 from hashlib import md5
 from io import FileIO
 from os import fsync, statvfs
-from os.path import abspath, dirname, exists, join
+from os.path import (
+    abspath,
+    basename,
+    commonpath,
+    dirname,
+    exists,
+    join,
+    normpath,
+)
 from time import sleep, time
 
 from gcode_metadata import (
@@ -300,11 +308,14 @@ def check_filename(filename: str):
     if filename_too_long(filename):
         raise conditions.FilenameTooLong()
 
-    # File name cannot contain any of forbidden characters e.g. '\'
-    if forbidden_characters(filename):
+    # File name cannot contain any of forbidden characters e.g. '\', nor
+    # the folder separator
+    if forbidden_characters(filename) or '/' in filename:
         raise conditions.ForbiddenCharacters()
 
-    if not filename.lower().endswith(GCODE_EXTENSIONS):
+    # Hidden files are not shown, part files are hidden
+    if filename.startswith('.') or \
+            not filename.lower().endswith(GCODE_EXTENSIONS):
         raise conditions.NotSupportedFileType()
 
 
@@ -318,6 +329,30 @@ def check_foldername(foldername: str):
     # Foldername cannot contain any of forbidden characters e.g. '\'
     if forbidden_characters(foldername):
         raise conditions.ForbiddenCharacters()
+
+
+def storage_os_path(root: str, path: str) -> str:
+    """Return the OS path of the path inside the storage root.
+
+    The path is relative to the storage, a leading slash is allowed. It must
+    not lead outside the storage, so the parent folder (..) is refused.
+
+    >>> storage_os_path('/home/pi/gcodes', '/new/dir/a.gcode')
+    '/home/pi/gcodes/new/dir/a.gcode'
+    >>> storage_os_path('/home/pi/gcodes', '/')
+    '/home/pi/gcodes'
+    >>> storage_os_path('/home/pi/gcodes', 'a/../../b.gcode')
+    ... # doctest: +IGNORE_EXCEPTION_DETAIL
+    Traceback (most recent call last):
+    prusa.link.conditions.InvalidPath
+    """
+    if '..' in path.split('/'):
+        raise conditions.InvalidPath()
+    root = normpath(abspath(root))
+    os_path = normpath(join(root, path.lstrip('/')))
+    if commonpath((root, os_path)) != root:
+        raise conditions.InvalidPath()
+    return os_path
 
 
 def check_os_path(os_path: str):
@@ -375,7 +410,7 @@ def storage_display_path(storage: str, path: str):
 
 def partfilepath(filename):
     """Return file path for part file name."""
-    filename = '.' + filename + '.part'
+    filename = '.' + basename(filename) + '.part'
     return abspath(join(app.cfg.printer.directory, filename))
 
 

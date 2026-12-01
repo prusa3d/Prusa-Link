@@ -57,6 +57,7 @@ from .lib.files import (
     sdcard_refs,
     sort_files,
     storage_display_path,
+    storage_os_path,
 )
 
 log = logging.getLogger(__name__)
@@ -139,7 +140,7 @@ def api_files(req, path=''):
 @check_read_only
 def api_upload(req, storage):
     """Function for uploading G-CODE."""
-    # pylint: disable=too-many-locals
+    # pylint: disable=too-many-locals,too-many-statements
     def failed_upload_handler(transfer_):
         """Cancels the file transfer"""
         event_cb = app.daemon.prusa_link.printer.event_cb
@@ -173,15 +174,20 @@ def api_upload(req, storage):
         failed_upload_handler(transfer)
         raise conditions.FileSizeMismatch()
 
-    foldername = form.get('path', '/')
-    check_foldername(foldername)
+    foldername = form.getfirst('path', '/')
+    try:
+        check_foldername(foldername)
+        folder_path = storage_os_path(app.cfg.printer.directory, foldername)
+    except conditions.LinkError:
+        unlink(part_path)
+        failed_upload_handler(transfer)
+        raise
 
     if foldername.startswith('/'):
         foldername = '.' + foldername
     print_path = abspath(join(
         f"/{app.cfg.printer.directory_name}/", foldername, filename))
-    foldername = abspath(join(app.cfg.printer.directory, foldername))
-    filepath = join(foldername, filename)
+    filepath = join(folder_path, filename)
 
     # post upload transfer fix from form fields
     transfer.to_select = form.getfirst('select') == 'true'
@@ -197,7 +203,7 @@ def api_upload(req, storage):
             raise conditions.FileCurrentlyPrinted()
 
     log.info("Store file to %s::%s", storage, filepath)
-    makedirs(foldername, exist_ok=True)
+    makedirs(folder_path, exist_ok=True)
 
     if not job.printer.fs.wait_until_path(dirname(print_path),
                                           PATH_WAIT_TIMEOUT):
@@ -389,6 +395,7 @@ def api_download(req, storage):
     new_filename = req.json.get('rename').strip("/")
 
     path = join(local, path_name)
+    storage_os_path(app.cfg.printer.directory, path_name)
     to_select = req.json.get('to_select', False)
     to_print = req.json.get('to_print', False)
     log.debug('select=%s, print=%s', to_select, to_print)
@@ -396,6 +403,7 @@ def api_download(req, storage):
     if new_filename:
         if not new_filename.lower().endswith(const.GCODE_EXTENSIONS):
             new_filename += '.gcode'
+        storage_os_path(app.cfg.printer.directory, new_filename)
         path = join(path, new_filename)
     else:
         path = join(path, filename)
@@ -426,7 +434,7 @@ def api_create_folder(req, storage, path):
     """Create a folder in a path"""
     # pylint: disable=unused-argument
     os_path = get_os_path(f'/{app.cfg.printer.directory_name}')
-    path = join(os_path, path)
+    path = storage_os_path(os_path, path)
 
     if exists(path):
         raise conditions.FolderAlreadyExists()
@@ -443,9 +451,12 @@ def api_delete_folder(req, storage, path):
     """Delete a folder in a path"""
     # pylint: disable=unused-argument
     os_path = get_os_path(f'/{app.cfg.printer.directory_name}')
-    path = join(os_path, path)
+    path = storage_os_path(os_path, path)
 
-    if not exists(path):
+    if path == storage_os_path(os_path, '/'):
+        raise conditions.InvalidPath()
+
+    if not isdir(path):
         raise conditions.FolderNotFound()
 
     rmtree(path)
@@ -462,8 +473,12 @@ def api_modify(req, storage):
 
     os_path = get_os_path(f'/{app.cfg.printer.directory_name}')
 
-    source = join(os_path, req.json.get('source'))
-    destination = join(os_path, req.json.get('destination'))
+    root = storage_os_path(os_path, '/')
+    source = storage_os_path(os_path, req.json.get('source') or '')
+    destination = storage_os_path(os_path,
+                                  req.json.get('destination') or '')
+    if root in (source, destination):
+        raise conditions.InvalidPath()
 
     path = dirname(destination)
 

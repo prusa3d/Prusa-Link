@@ -269,7 +269,42 @@ def test_upload_sdcard(client, upload):
 
 def test_upload_bad_mime_type(client, upload):
     """Unsupported content type"""
-    assert put(client, "a.png", content_type="image/png").status == 415
+    assert put(client, "a.gcode", content_type="image/png").status == 415
+
+
+@pytest.mark.parametrize("name", [
+    "../other.gcode", "x/../../other.gcode", "x/../../outside/other.gcode",
+])
+def test_upload_outside_storage(client, upload, gcodes, name):
+    """Nothing is written outside the storage"""
+    response = put(client, name, content_type="text/x.gcode")
+    assert response.status == 400
+    assert response.json()["title"] == conditions.InvalidPath.title
+    assert not (gcodes.parent / "other.gcode").exists()
+    assert not list(gcodes.parent.rglob("*other*"))
+
+
+def test_upload_create_folder_outside_storage(client, upload, gcodes):
+    """No folder is created outside the storage"""
+    response = client.put("/api/v1/files/local/x/../../other",
+                          headers={"Create-Folder": "?1"})
+    assert response.status == 400
+    assert not (gcodes / "x").exists()
+    assert not (gcodes.parent / "other").exists()
+
+
+@pytest.mark.parametrize(("name", "status"), [
+    ("script.sh", 415),
+    (".hidden.gcode", 415),
+    ("x/script.sh", 415),
+    ("a#b/new.gcode", 400),
+])
+def test_upload_checks_names(client, upload, gcodes, name, status):
+    """The file and folder names are checked as in the legacy upload"""
+    assert put(client, name, content_type="text/x.gcode").status == status
+    assert not list(gcodes.rglob("script.sh"))
+    assert not list(gcodes.rglob(".hidden.gcode"))
+    assert not list(gcodes.rglob("new.gcode"))
 
 
 def test_upload_no_length(client, upload):
@@ -304,6 +339,16 @@ def test_upload_and_print(client, upload, daemon, filesystem):
                        headers={"Print-After-Upload": "?1"})
     assert response.status == 201
     start.assert_called_once()
+
+
+def test_upload_and_print_normalized_path(client, upload, daemon, filesystem):
+    """The print starts with the path the printer filesystem knows"""
+    filesystem.get(f"/{LOCAL}/sub").add("new.gcode")
+    with patch.object(web_files, "StartPrint") as start:
+        response = put(client, "./sub//new.gcode",
+                       headers={"Print-After-Upload": "?1"})
+    assert response.status == 201
+    assert start.call_args.args[0] == f"/{LOCAL}/sub/new.gcode"
 
 
 def test_upload_and_print_not_possible(client, upload, daemon, filesystem):

@@ -2,7 +2,7 @@
 
 import logging
 from os import fsync, listdir, replace, rmdir, unlink
-from os.path import basename, exists, isdir, join, split
+from os.path import basename, exists, isdir, join, relpath, split
 from pathlib import Path
 from shutil import rmtree
 from time import monotonic, sleep
@@ -27,13 +27,14 @@ from .lib.auth import check_api_digest
 from .lib.core import app
 from .lib.files import (
     check_cache_headers,
+    check_filename,
+    check_foldername,
     check_job,
     check_os_path,
     check_read_only,
     check_storage,
     fill_file_data,
     fill_printfile_data,
-    forbidden_characters,
     get_boolean_header,
     get_files_size,
     get_last_modified,
@@ -42,6 +43,7 @@ from .lib.files import (
     make_headers,
     partfilepath,
     storage_display_path,
+    storage_os_path,
 )
 
 log = logging.getLogger(__name__)
@@ -201,14 +203,19 @@ def file_upload(req, storage, path):
     # pylint: disable=too-many-statements
     # pylint: disable=too-many-locals
 
-    if forbidden_characters(path):
-        raise conditions.ForbiddenCharacters()
-
-    abs_path = join(get_os_path(f'/{app.cfg.printer.directory_name}'), path)
+    root = get_os_path(f'/{app.cfg.printer.directory_name}')
+    abs_path = storage_os_path(root, path)
+    # The normalized path, as the printer filesystem knows it
+    path = relpath(abs_path, storage_os_path(root, '/'))
 
     if get_boolean_header(req.headers, 'Create-Folder'):
+        check_foldername(path)
         Path(abs_path).mkdir(parents=True, exist_ok=True)
     else:
+        foldername, filename = split(path)
+        check_foldername(foldername)
+        check_filename(filename)
+
         allowed_types = ['application/octet-stream', 'text/x.gcode']
 
         # If the type is unknown, it will be checked after successful upload
@@ -235,7 +242,6 @@ def file_upload(req, storage, path):
         # Create folders within the path
         Path(split(abs_path)[0]).mkdir(parents=True, exist_ok=True)
 
-        filename = basename(abs_path)
         part_path = partfilepath(filename)
 
         transfer = app.daemon.prusa_link.printer.transfer

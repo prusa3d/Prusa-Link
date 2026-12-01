@@ -91,6 +91,12 @@ def forbidden_characters(req):
     return response_error(req, conditions.ForbiddenCharacters())
 
 
+@app.route('/error/invalid-path')
+def invalid_path(req):
+    """Error handler for 400 Invalid Path."""
+    return response_error(req, conditions.InvalidPath())
+
+
 @app.route('/error/filename-too-long')
 def filename_too_long(req):
     """Error handler for 400 Filename Too Long"""

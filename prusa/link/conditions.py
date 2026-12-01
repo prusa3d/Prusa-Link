@@ -265,6 +265,13 @@ class ForbiddenCharacters(BadRequestError):
     id = "forbidden-characters"
 
 
+class InvalidPath(BadRequestError):
+    """400 Invalid Path"""
+    title = "Invalid Path"
+    text = "The path must lead to a file or folder inside the storage."
+    id = "invalid-path"
+
+
 class FilenameTooLong(BadRequestError):
     """400 Filename Too Long"""
     title = "Filename Too Long"
