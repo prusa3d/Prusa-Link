@@ -351,7 +351,7 @@ class ExecuteGcode(Command):
         state = self.model.state_manager.current_state
         if state in {State.PRINTING, State.ATTENTION, State.ERROR}:
             raise CommandFailed(
-                f"Can't run '{self.gcode}' while in f{state.name} state.")
+                f"Can't run '{self.gcode}' while in {state.name} state.")
 
         self.state_manager.expect_change(
             StateChange(command_id=self.command_id,
