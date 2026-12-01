@@ -21,8 +21,9 @@ KERNEL_URL_REGEX = re.compile(
 
 
 KERNEL_URL = (
-    "http://security.debian.org/debian-security/pool/updates/main/l/"
-    "linux/linux-image-6.1.0-21-armmp-lpae_6.1.90-1_armhf.deb"
+    "https://snapshot.debian.org/archive/debian-security/20240601T000000Z/"
+    "pool/updates/main/l/linux/"
+    "linux-image-6.1.0-21-armmp-lpae_6.1.90-1_armhf.deb"
 )
 match = KERNEL_URL_REGEX.match(KERNEL_URL)
 
