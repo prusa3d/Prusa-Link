@@ -49,9 +49,9 @@ pip install pylint~=2.17.7 'ruff~=0.16.10' pytest pytest-doctestplus \
     pytest-mypy pytest-cov mock
 ```
 
-Install also `prusa-connect-sdk-printer` and `gcode-metadata` from GitHub
-(see the workflow), otherwise `prusa.connect` cannot be imported. The
-system packages `libcap-dev` and `libturbojpeg` are needed too.
+`requirements.txt` installs `prusa-connect-sdk-printer` from GitHub at the
+pinned commit. Install also `gcode-metadata` from GitHub (see the workflow).
+The system packages `libcap-dev` and `libturbojpeg` are needed too.
 
 **Checks** (all of them must pass):
 
