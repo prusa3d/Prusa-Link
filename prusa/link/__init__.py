@@ -6,7 +6,7 @@ __application__ = "PrusaLink"
 __vendor__ = "Prusa Research"
 
 __version__ = "1.0.0.dev0"
-__date__ = "9 Oct 2026"
+__date__ = "1 Dec 2026"
 __copyright__ = "(c) 2024 Prusa 3D"
 __author_name__ = "PrusaLink Developers"
 __author_email__ = "link@prusa3d.cz"
