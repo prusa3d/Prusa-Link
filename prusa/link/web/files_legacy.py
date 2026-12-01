@@ -200,6 +200,7 @@ def api_upload(req, storage):
     if exists(filepath) and job.data.job_state == JobState.IN_PROGRESS:
         if print_path == job.data.selected_file_path:
             unlink(part_path)
+            failed_upload_handler(transfer)
             raise conditions.FileCurrentlyPrinted()
 
     log.info("Store file to %s::%s", storage, filepath)
@@ -207,6 +208,8 @@ def api_upload(req, storage):
 
     if not job.printer.fs.wait_until_path(dirname(print_path),
                                           PATH_WAIT_TIMEOUT):
+        unlink(part_path)
+        failed_upload_handler(transfer)
         raise conditions.ResponseTimeout()
     replace(part_path, filepath)
 

@@ -2,7 +2,7 @@
 from unittest.mock import patch
 
 import pytest
-from prusa.connect.printer.const import TransferType
+from prusa.connect.printer.const import Event, TransferType
 from prusa.connect.printer.download import TransferRunningError
 
 from prusa.link.const import SD_STORAGE_NAME  # type:ignore
@@ -68,6 +68,12 @@ def upload(daemon, filesystem, job):
     daemon.prusa_link.download_finished_cb.return_value = \
         TransferCallbackState.SUCCESS
     return daemon.prusa_link
+
+
+def aborted(daemon):
+    """The transfer aborted event was sent"""
+    events = daemon.prusa_link.printer.event_cb.call_args_list
+    return Event.TRANSFER_ABORTED in [call.args[0] for call in events]
 
 
 def post_file(client, name="new.gcode", content=b"G28\n", fields=None,
@@ -168,19 +174,22 @@ def test_api_upload_without_file(client, upload):
     assert response.status == 400
 
 
-def test_api_upload_currently_printed(client, upload, job, gcodes):
-    """The printed file cannot be overwritten"""
+def test_api_upload_currently_printed(client, upload, job, gcodes, daemon):
+    """The printed file cannot be overwritten, the transfer is aborted"""
     job.data.job_state = JobState.IN_PROGRESS
     job.data.selected_file_path = f"/{LOCAL}/a.gcode"
     assert post_file(client, name="a.gcode").status == 409
     assert (gcodes / "a.gcode").read_text() == "G28\n"
     assert not (gcodes / ".a.gcode.part").exists()
+    assert aborted(daemon)
 
 
-def test_api_upload_path_wait_timeout(client, upload, job):
-    """The printer did not notice the folder"""
+def test_api_upload_path_wait_timeout(client, upload, job, gcodes, daemon):
+    """The printer did not notice the folder, the transfer is aborted"""
     job.printer.fs.wait_until_path.return_value = False
     assert post_file(client).status == 500
+    assert not list(gcodes.glob(".*.part"))
+    assert aborted(daemon)
 
 
 def test_api_upload_not_in_tree(client, upload):

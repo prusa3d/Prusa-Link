@@ -17,6 +17,7 @@ from prusa.connect.printer.const import (
     StorageType,
     TransferType,
 )
+from prusa.connect.printer.download import TransferRunningError
 
 from .. import conditions
 from ..printer_adapter.command import FileNotFound, NotStateToPrint
@@ -210,6 +211,8 @@ def file_upload(req, storage, path):
 
     if get_boolean_header(req.headers, 'Create-Folder'):
         check_foldername(path)
+        if exists(abs_path) and not isdir(abs_path):
+            raise conditions.FileAlreadyExists()
         Path(abs_path).mkdir(parents=True, exist_ok=True)
     else:
         foldername, filename = split(path)
@@ -226,6 +229,9 @@ def file_upload(req, storage, path):
 
         if not req.content_length > 0:
             raise conditions.LengthRequired()
+
+        if isdir(abs_path):
+            raise conditions.FolderAlreadyExists()
 
         overwrite = get_boolean_header(req.headers, 'Overwrite')
 
@@ -245,9 +251,12 @@ def file_upload(req, storage, path):
         part_path = partfilepath(filename)
 
         transfer = app.daemon.prusa_link.printer.transfer
-        transfer.start(TransferType.FROM_CLIENT,
-                       filename,
-                       to_print=print_after_upload)
+        try:
+            transfer.start(TransferType.FROM_CLIENT,
+                           filename,
+                           to_print=print_after_upload)
+        except TransferRunningError as err:
+            raise conditions.TransferConflict() from err
         transfer.size = req.content_length
         transfer.start_ts = monotonic()
 

@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 from prusa.connect.printer.const import FileType, TransferType
+from prusa.connect.printer.download import TransferRunningError
 
 from prusa.link import conditions  # type:ignore
 from prusa.link.const import SD_STORAGE_NAME  # type:ignore
@@ -240,6 +241,31 @@ def test_upload_create_folder(client, upload, gcodes):
                           headers={"Create-Folder": "?1"})
     assert response.status == 201
     assert (gcodes / "folder").is_dir()
+
+
+def test_upload_to_folder(client, upload, gcodes):
+    """The folder is not replaced by the file"""
+    (gcodes / "dir.gcode").mkdir()
+    response = put(client, "dir.gcode", headers={"Overwrite": "?1"})
+    assert response.status == 409
+    assert (gcodes / "dir.gcode").is_dir()
+    assert not list(gcodes.glob(".*.part"))
+
+
+def test_upload_create_folder_over_file(client, upload, gcodes):
+    """The file is not replaced by the folder"""
+    response = client.put("/api/v1/files/local/a.gcode",
+                          headers={"Create-Folder": "?1"})
+    assert response.status == 409
+    assert (gcodes / "a.gcode").is_file()
+
+
+def test_upload_transfer_running(client, upload, daemon, gcodes):
+    """Another transfer is running"""
+    daemon.prusa_link.printer.transfer.start.side_effect = \
+        TransferRunningError
+    assert put(client, "new.gcode").status == 409
+    assert not (gcodes / "new.gcode").exists()
 
 
 def test_upload_exists(client, upload, gcodes):
