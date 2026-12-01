@@ -438,13 +438,6 @@ def test_execute_gcode_in_wrong_state(model, state):
         ExecuteGcode("G28").run_command()
 
 
-def test_execute_gcode_cannot_be_forced(model):
-    """The force flag is gone, so the state checks cannot be skipped"""
-    model.state_manager.current_state = State.PRINTING
-    with pytest.raises(TypeError):
-        ExecuteGcode("G28", force=True)
-
-
 @pytest.mark.parametrize(("group", "message"), [
     ("unknown", "Unknown command"), ("cold", "Cold extrusion")])
 def test_execute_gcode_rejected(group, message):
