@@ -65,11 +65,12 @@ ERROR_MESSAGES = {
     SN: "Err obtaining S/N",
     UPGRADED: "Upgraded - re-reg.",
     JOB_ID: "Err reading job id",
-    HTTP: "HTTP error 5xx",
+    # Connect is reached, but it does not answer in time or answers 5xx
+    HTTP: "Connect no response",
     TOKEN: "Error bad token",
-    # This needs updating, but currently there's nothing better to say
-    API: "HTTP error 4xx",
-    INTERNET: "No Internet access",
+    API: "Connect error 4xx",
+    # Link cannot tell a missing Internet from an unreachable Connect
+    INTERNET: "Connect unreachable",
     LAN: "No LAN access",
     PHY: "No usable NIC",
     DEVICE: "No network hardware",
