@@ -22,7 +22,8 @@ HEADER_DATETIME_FORMAT = "%a, %d %b %Y %X GMT"
 # The answers to M862.2 Q, see Firmware/printers.h of the MK3 firmware.
 # The five digit codes are reported while the MMU is enabled: 2xxxx by the
 # MK2.5 and MK2.5S (the MMU2S name stays for the MMU3 too) and by the MK3 and
-# MK3S with firmware older than 3.13, 3xxxx by the MK3 and MK3S since 3.13
+# MK3S with firmware older than 3.13 (refused by MINIMAL_FIRMWARE anyway),
+# 3xxxx by the MK3 and MK3S since 3.13
 PRINTER_TYPES = {
     250: PrinterType.I3MK25,
     20250: PrinterType.I3MK25,
