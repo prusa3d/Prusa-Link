@@ -18,7 +18,7 @@ from ..const import (
     FAST_POLL_INTERVAL,
     MINIMAL_FIRMWARE,
     MK25_PRINTERS,
-    MMU3_TYPE_CODE,
+    MMU_TYPE_CODES,
     PRINT_MODE_ID_PAIRING,
     PRINT_STATE_PAIRING,
     PRINTER_TYPES,
@@ -523,7 +523,7 @@ class PrinterPolling:
                                   PRINTER_TYPE_REGEX,
                                   to_front=True)
         code = int(match.group("code"))
-        mmu_connected = code == MMU3_TYPE_CODE
+        mmu_connected = code in MMU_TYPE_CODES
         self.item_updater.set_value(self.mmu_connected, mmu_connected)
         return code
 

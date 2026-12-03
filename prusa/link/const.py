@@ -36,7 +36,8 @@ PRINTER_TYPES = {
     30302: PrinterType.I3MK3S,
 }
 
-MMU3_TYPE_CODE = 30302
+# The type codes reported while the MMU is enabled
+MMU_TYPE_CODES = frozenset({20250, 20252, 20300, 30300, 20302, 30302})
 
 PRINTER_CONF_TYPES = bidict({
     "MK2.5": PrinterType.I3MK25,
