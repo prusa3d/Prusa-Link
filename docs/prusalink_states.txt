@@ -35,12 +35,12 @@ Lan --> Local
 Local: Messages on printer Web
 
 Internet --> HTTP
-Internet: DNS is working.
-Internet: There is no problem communicating
-Internet: to other hosts in the internet.
+Internet: Connect can be reached:
+Internet: DNS is working and there is
+Internet: a connection to the Internet.
 
 HTTP --> Token
-HTTP: HTTP traffic to Connect is OK, no 5XX statuses
+HTTP: Connect answers in time, no 5XX statuses
 
 Token --> API
 Token: Token is set and valid

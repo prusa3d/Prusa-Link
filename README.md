@@ -186,6 +186,38 @@ from there. The file is deleted when the print ends. An empty or damaged file,
 which a power loss can leave behind, is ignored and deleted when PrusaLink
 starts, so it never prevents PrusaLink from starting.
 
+## Messages on the printer display
+
+PrusaLink shows its state on the printer display: "PrusaLink OK" and the
+IP address of its web interface when everything works, otherwise the most
+important problem followed by "see <IP address>". The web interface explains
+the problem in more detail. The network messages are:
+
+| Message             | Meaning |
+|---------------------|---------|
+| No network hardware | There is no Ethernet or Wi-Fi device. |
+| No usable NIC       | The network device is not connected to a network. |
+| No LAN access       | The device has no IP address. |
+| Connect unreachable | Prusa Connect cannot be reached: DNS does not work, or there is no connection to the Internet. |
+| Connect no response | Prusa Connect does not answer in time, or it answers with a server error (5xx). |
+| Error bad token     | The printer is not registered in Prusa Connect, or its token is not valid anymore. |
+| Connect error 4xx   | Prusa Connect refuses the requests of the printer. |
+
+Short network outages are not shown, a network message appears only after
+the problem lasts for 20 seconds. It does not beep unless you turn on
+`network_error_chime` in the `[printer]` section of
+`prusa_printer_settings.ini`.
+
+If the network messages keep coming and going on a Raspberry Pi Zero, the
+Wi-Fi is the usual cause. The Pi Zero supports only 2.4 GHz Wi-Fi, so a
+router that uses the same network name for 2.4 GHz and 5 GHz and tries to move
+the clients to 5 GHz (band steering) keeps disconnecting it. Use a 2.4 GHz
+only network, or tell NetworkManager to stay on 2.4 GHz:
+
+```bash
+sudo nmcli connection modify "<your Wi-Fi name>" 802-11-wireless.band bg
+```
+
 ## Development
 
 How to run PrusaLink from the source, run the tests and send changes is
