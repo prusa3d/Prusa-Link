@@ -240,6 +240,7 @@ def test_load_pp_data_missing(tmp_path, caplog):
     b"\xff\xfe\x00",  # not even text
     b"[]",  # not an object
     b"null",
+    b"[" * 100000,  # too deeply nested
     json.dumps({"file_path": "/a.gcode"}).encode(),  # missing fields
     json.dumps({**PP_DATA, "gcode_number": "many"}).encode(),
 ])

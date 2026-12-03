@@ -338,10 +338,10 @@ def load_pp_data(pp_file_path) -> typing.Optional[PPData]:
         log.warning("Cannot read the power panic file %s: %s",
                     pp_file_path, error)
         return None
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, RecursionError) as error:
         # JSONDecodeError, UnicodeDecodeError and pydantic's ValidationError
         # are all ValueErrors, TypeError comes from a JSON that is not
-        # an object
+        # an object, RecursionError from a too deeply nested one
         log.warning("Ignoring the invalid power panic file %s: %s",
                     pp_file_path, error)
 
