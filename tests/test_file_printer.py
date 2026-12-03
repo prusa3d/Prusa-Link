@@ -362,6 +362,23 @@ def test_write_file_stats(printer):
                     "using_rip_port": True}
 
 
+def test_write_file_stats_replaces_the_file(printer):
+    """The old data stay whole until the new ones are written"""
+    printer.model.job.selected_file_path = "/local/a.gcode"
+    printer.model.serial_adapter.using_port.is_rpi_port = False
+    pp_file(printer)
+    with patch.object(module.os, "fsync") as fsync, \
+            patch.object(module.os, "replace") as replace:
+        printer.write_file_stats("/home/a.gcode", 100, 25)
+    with open(printer.data.pp_file_path, encoding="UTF-8") as file:
+        assert file.read() == "{}"
+    fsync.assert_called_once()
+    tmp_path = printer.data.pp_file_path + ".tmp"
+    replace.assert_called_once_with(tmp_path, printer.data.pp_file_path)
+    with open(tmp_path, encoding="UTF-8") as file:
+        assert json.loads(file.read())["gcode_number"] == 25
+
+
 def test_message_number_changed(printer):
     """The gcode number is counted back over the unsent instructions"""
     sent = Instruction("G1")
