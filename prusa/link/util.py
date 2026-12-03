@@ -323,18 +323,43 @@ def _parse_little_endian_uint32(match):
     return struct.unpack("<I", data)[0]
 
 
+def load_pp_data(pp_file_path) -> typing.Optional[PPData]:
+    """Load the power panic recovery data.
+
+    Returns None when there is no usable data. A file that cannot be parsed
+    (empty or truncated after a power loss, for example) is deleted, so it
+    does not get in the way of the start-up or of the next print."""
+    try:
+        with open(pp_file_path, "r", encoding="UTF-8") as pp_file:
+            return PPData(**json.load(pp_file))
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        log.warning("Cannot read the power panic file %s: %s",
+                    pp_file_path, error)
+        return None
+    except (ValueError, TypeError) as error:
+        # JSONDecodeError, UnicodeDecodeError and pydantic's ValidationError
+        # are all ValueErrors, TypeError comes from a JSON that is not
+        # an object
+        log.warning("Ignoring the invalid power panic file %s: %s",
+                    pp_file_path, error)
+
+    try:
+        os.remove(pp_file_path)
+    except OSError as error:
+        log.warning("Cannot remove the invalid power panic file %s: %s",
+                    pp_file_path, error)
+    return None
+
+
 def power_panic_delay(cfg):
     """Adds a dynamic delay depending on power panic details.
     This is needed so the printer reaches a stable state before we reset it."""
-    pp_file_path = cfg.daemon.power_panic_file
-    if not os.path.exists(pp_file_path):
+    pp_data = load_pp_data(cfg.daemon.power_panic_file)
+    if pp_data is None or pp_data.using_rip_port:
         return
 
-    with open(pp_file_path, "r", encoding="UTF-8") as pp_file:
-        pp_data = PPData(**json.load(pp_file))
-        if pp_data.using_rip_port:
-            return
-
-        log.info("Waiting an extra %ss for printer to heat up "
-                 "and finish its moves", PP_MOVES_DELAY)
-        sleep(PP_MOVES_DELAY)
+    log.info("Waiting an extra %ss for printer to heat up "
+             "and finish its moves", PP_MOVES_DELAY)
+    sleep(PP_MOVES_DELAY)
