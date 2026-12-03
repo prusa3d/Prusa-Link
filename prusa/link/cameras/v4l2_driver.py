@@ -211,13 +211,20 @@ def iter_devices(path="/dev"):
 
 
 def iter_video_capture_devices(path="/dev"):
-    """Returns all video devices that report the ability to capture video"""
-    def filt(filename):
-        with fopen(filename) as fobj:
-            caps = read_capabilities(fobj.fileno())
-            return v4l2.V4L2_CAP_VIDEO_CAPTURE & caps.capabilities
-
-    return (V4L2Camera(name) for name in filter(filt, iter_video_files(path)))
+    """Returns all video devices that report the ability to capture video,
+    devices that cannot be queried are skipped"""
+    for filename in iter_video_files(path):
+        try:
+            with fopen(filename) as fobj:
+                caps = read_capabilities(fobj.fileno())
+            if not v4l2.V4L2_CAP_VIDEO_CAPTURE & caps.capabilities:
+                continue
+            camera = V4L2Camera(filename)
+        except Exception as error:  # pylint: disable=broad-except
+            log.warning("Skipping broken video device %s: %s",
+                        filename, error)
+            continue
+        yield camera
 
 
 # --- Video device
@@ -447,6 +454,8 @@ def get_media_device_path(device: V4L2Camera):
                           "This is commonly caused by the linux user "
                           "not being a member of the 'video' group",
                           device.path)
+        except OSError as error:
+            log.warning("Skipping broken media device %s: %s", path, error)
         else:
             if bus_info == info.bus_info.decode("UTF-8"):
                 return path
