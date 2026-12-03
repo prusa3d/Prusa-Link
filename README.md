@@ -188,7 +188,7 @@ starts, so it never prevents PrusaLink from starting.
 
 ## Messages on the printer display
 
-PrusaLink shows its state on the printer display: "PrusaLink OK" and the
+PrusaLink shows its state on the printer display: "PrusaLink OK." and the
 IP address of its web interface when everything works, otherwise the most
 important problem followed by "see <IP address>". The web interface explains
 the problem in more detail. The network messages are:
@@ -198,8 +198,8 @@ the problem in more detail. The network messages are:
 | No network hardware | There is no Ethernet or Wi-Fi device. |
 | No usable NIC       | The network device is not connected to a network. |
 | No LAN access       | The device has no IP address. |
-| Connect unreachable | Prusa Connect cannot be reached: DNS does not work, or there is no connection to the Internet. |
-| Connect no response | Prusa Connect does not answer in time, or it answers with a server error (5xx). |
+| Connect unreachable | Prusa Connect cannot be reached, usually because DNS does not work or there is no connection to the Internet. |
+| Connect no response | The connection to Prusa Connect fails, Prusa Connect does not answer in time, or it answers with a server error (5xx). |
 | Error bad token     | The printer is not registered in Prusa Connect, or its token is not valid anymore. |
 | Connect error 4xx   | Prusa Connect refuses the requests of the printer. |
 
