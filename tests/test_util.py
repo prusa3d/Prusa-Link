@@ -211,6 +211,77 @@ def test_power_panic_delay(tmp_path, using_rip_port, sleeps):
     assert sleep.called is sleeps
 
 
+PP_DATA = {
+    "file_path": "/a.gcode",
+    "connect_path": "/SD Card/a.gcode",
+    "message_number": 1,
+    "gcode_number": 2,
+}
+
+
+def test_load_pp_data(tmp_path):
+    """A valid power panic file is loaded and kept"""
+    pp_file = tmp_path / "pp.json"
+    pp_file.write_text(json.dumps(PP_DATA))
+    pp_data = util.load_pp_data(str(pp_file))
+    assert pp_data.dict() == {**PP_DATA, "using_rip_port": False}
+    assert pp_file.exists()
+
+
+def test_load_pp_data_missing(tmp_path, caplog):
+    """No file, no data and nothing to complain about"""
+    assert util.load_pp_data(str(tmp_path / "missing")) is None
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("content", [
+    b"",  # the case from the issue #1015
+    b'{"file_path": "/a.gc',  # truncated
+    b"\xff\xfe\x00",  # not even text
+    b"[]",  # not an object
+    b"null",
+    json.dumps({"file_path": "/a.gcode"}).encode(),  # missing fields
+    json.dumps({**PP_DATA, "gcode_number": "many"}).encode(),
+])
+def test_load_pp_data_invalid(tmp_path, caplog, content):
+    """An invalid file is ignored and deleted"""
+    pp_file = tmp_path / "pp.json"
+    pp_file.write_bytes(content)
+    assert util.load_pp_data(str(pp_file)) is None
+    assert not pp_file.exists()
+    assert "invalid power panic file" in caplog.text
+
+
+def test_load_pp_data_cannot_remove(tmp_path, caplog):
+    """A file that cannot be removed is still ignored"""
+    pp_file = tmp_path / "pp.json"
+    pp_file.write_text("")
+    with patch.object(util.os, "remove", side_effect=PermissionError):
+        assert util.load_pp_data(str(pp_file)) is None
+    assert "Cannot remove" in caplog.text
+
+
+def test_load_pp_data_unreadable(tmp_path, caplog):
+    """A file that cannot be read is ignored, but not deleted"""
+    pp_file = tmp_path / "pp.json"
+    pp_file.mkdir()
+    assert util.load_pp_data(str(pp_file)) is None
+    assert pp_file.exists()
+    assert "Cannot read" in caplog.text
+
+
+def test_power_panic_delay_invalid_file(tmp_path):
+    """An empty power panic file does not stop the start-up (#1015)"""
+    pp_file = tmp_path / "pp.json"
+    pp_file.write_text("")
+    cfg = SimpleNamespace(
+        daemon=SimpleNamespace(power_panic_file=str(pp_file)))
+    with patch.object(util, "sleep") as sleep:
+        util.power_panic_delay(cfg)
+    sleep.assert_not_called()
+    assert not pp_file.exists()
+
+
 def _device(**properties):
     """Fake pyudev device"""
     return SimpleNamespace(properties=properties)
