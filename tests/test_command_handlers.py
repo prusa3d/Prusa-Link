@@ -1,5 +1,6 @@
 """Tests of the command handlers, with all the components mocked"""
 import json
+from pathlib import Path
 from subprocess import STDOUT, CalledProcessError
 from unittest.mock import MagicMock, patch
 
@@ -729,6 +730,19 @@ def test_pp_recovery_without_pp_file(components, recovery):
     components["FilePrinter"].pp_exists = False
     with pytest.raises(CommandFailed):
         recovery.run_command()
+    assert [call.args[1] for call in recovery.enqueue.call_args_list] == [
+        "M117 \x7ERecovery failed", "M603"]
+
+
+@pytest.mark.parametrize("content", ["", "{", "[]"])
+def test_pp_recovery_invalid_pp_file(model, recovery, content):
+    """A corrupted pp file fails the recovery like a missing one (#1015)"""
+    pp_file = Path(model.file_printer.pp_file_path)
+    pp_file.write_text(content, encoding="UTF-8")
+    with pytest.raises(CommandFailed, match="invalid"):
+        recovery.run_command()
+    assert not pp_file.exists()
+    recovery.file_printer.print.assert_not_called()
     assert [call.args[1] for call in recovery.enqueue.call_args_list] == [
         "M117 \x7ERecovery failed", "M603"]
 
