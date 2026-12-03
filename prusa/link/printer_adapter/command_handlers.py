@@ -5,7 +5,6 @@ gcodes, resetting the printer and sending the job info
 """
 
 import abc
-import json
 import logging
 import os
 from pathlib import Path
@@ -32,12 +31,13 @@ from ..util import (
     _parse_little_endian_uint32,
     file_is_on_sd,
     get_d3_code,
+    load_pp_data,
     round_to_five,
 )
 from .command import Command, CommandFailed, FileNotFound, NotStateToPrint
 from .model import Model
 from .state_manager import StateChange
-from .structures.model_classes import EEPROMParams, JobState, PPData
+from .structures.model_classes import EEPROMParams, JobState
 from .structures.regular_expressions import (
     D3_OUTPUT_REGEX,
     OPEN_RESULT_REGEX,
@@ -743,20 +743,16 @@ class PPRecovery(Command):
                 raise CommandFailed("Failed to get file position")
             line_number = _parse_little_endian_uint32(match)
             self.serial_queue.set_message_number(line_number)
-            if not self.file_printer.pp_exists:
-                log.warning("Cannot recover from power panic, "
-                            "no pp state found")
-                raise RuntimeError("Cannot recover from power panic, "
-                                   "no pp state found")
+            pp_data = load_pp_data(self.model.file_printer.pp_file_path)
+            if pp_data is None:
+                raise CommandFailed(
+                    "The power panic file is missing or invalid, "
+                    "cannot recover.")
 
-            with open(self.model.file_printer.pp_file_path, "r",
-                      encoding="UTF-8") as pp_file:
-                pp_data = PPData(**json.load(pp_file))
-
-                gcode_number = (pp_data.gcode_number
-                                + (line_number - pp_data.message_number))
-                path = pp_data.file_path
-                connect_path = pp_data.connect_path
+            gcode_number = (pp_data.gcode_number
+                            + (line_number - pp_data.message_number))
+            path = pp_data.file_path
+            connect_path = pp_data.connect_path
 
             if not os.path.isfile(path):
                 raise CommandFailed(
