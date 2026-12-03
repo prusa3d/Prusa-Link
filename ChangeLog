@@ -1,6 +1,7 @@
 # ChangeLog
 
 1.0.0 (unreleased)
+    * Support Python 3.13 (#991)
     * Use the Lazy File Protocol: Connect gets the list of storages and asks for the content of folders (also on the SD card) when it needs it
     * Tell Connect to rescan the SD card when its content changes
     * Report the end of a file upload via PUT, so Connect and other clients get the transfer finished event
