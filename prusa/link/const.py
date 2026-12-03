@@ -19,13 +19,18 @@ instance_id = uuid.uuid4()
 # e.g. Mon, 07 Nov 2022 13:52:49 GMT
 HEADER_DATETIME_FORMAT = "%a, %d %b %Y %X GMT"
 
+# The answers to M862.2 Q, see Firmware/printers.h of the MK3 firmware.
+# The five digit codes are reported while the MMU is enabled: 2xxxx by the
+# MK2.5 and MK2.5S (the MMU2S name stays for the MMU3 too) and by the MK3 and
+# MK3S with firmware older than 3.13, 3xxxx by the MK3 and MK3S since 3.13
 PRINTER_TYPES = {
     250: PrinterType.I3MK25,
-    252: PrinterType.I3MK25S,
     20250: PrinterType.I3MK25,
+    252: PrinterType.I3MK25S,
     20252: PrinterType.I3MK25S,
     300: PrinterType.I3MK3,
     20300: PrinterType.I3MK3,
+    30300: PrinterType.I3MK3,
     302: PrinterType.I3MK3S,
     20302: PrinterType.I3MK3S,
     30302: PrinterType.I3MK3S,

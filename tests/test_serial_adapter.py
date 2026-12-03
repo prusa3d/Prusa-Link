@@ -92,6 +92,19 @@ def test_get_info_usable():
     serial.write.assert_called_once_with(b"PRUSA Fir\nM862.2 Q\n")
 
 
+@pytest.mark.parametrize(("code", "name"), [
+    ("20250", "I3MK25"),
+    ("20252", "I3MK25S"),
+    ("30300", "I3MK3"),
+    ("30302", "I3MK3S"),
+])
+def test_get_info_usable_with_mmu(code, name):
+    """A printer with the MMU enabled reports its own type code"""
+    port, _ = get_info([code, "3.14.1-8237"])
+    assert port.usable is True
+    assert port.description == f"Prusa {name} - FW: 3.14.1-8237"
+
+
 @pytest.mark.parametrize(("lines", "text"), [
     (["123"], "The printer is not supported"),
     (["busy: processing"], "The printer is busy"),
