@@ -164,7 +164,10 @@ class PrinterPolling:
             "mmu_connected",
         )
         self.mmu_connected.became_valid_signal.connect(
-            self._mmu_connected_became_valid)
+            self._mmu_connected_changed)
+        # The MMU can be turned on or off in the printer menu at runtime
+        self.mmu_connected.value_changed_signal.connect(
+            self._mmu_connected_changed)
 
         self.mmu_version = WatchedItem(
             "mmu_version",
@@ -1050,8 +1053,9 @@ class PrinterPolling:
             self.item_updater.enable(item)
         self._set_fw_condition(CondState.OK)
 
-    def _mmu_connected_became_valid(self, _):
-        """MMU connected became valid, enable polling of its version"""
+    def _mmu_connected_changed(self, _):
+        """The MMU got detected or its state changed, read its version,
+        or forget it when the MMU is not there"""
         if self.mmu_connected.value:
             self.item_updater.enable(self.mmu_version)
         else:

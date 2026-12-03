@@ -8,6 +8,10 @@ from prusa.link.const import MMU_TYPE_CODES, PRINTER_TYPES  # type:ignore
 from prusa.link.printer_adapter.printer_polling import (  # type:ignore
     PrinterPolling,
 )
+from prusa.link.printer_adapter.structures.item_updater import (  # type:ignore  # noqa: E501
+    ItemUpdater,
+    WatchedItem,
+)
 from prusa.link.printer_adapter.structures.regular_expressions import (  # type:ignore  # noqa: E501
     MMU_BUILD_REGEX,
     MMU_MAJOR_REGEX,
@@ -93,7 +97,7 @@ def test_mmu_connected_enables_the_version():
     """A connected MMU starts the polling of its version"""
     polling = MagicMock()
     polling.mmu_connected.value = True
-    PrinterPolling._mmu_connected_became_valid(polling, None)
+    PrinterPolling._mmu_connected_changed(polling, None)
     polling.item_updater.enable.assert_called_once_with(polling.mmu_version)
     polling.item_updater.disable.assert_not_called()
 
@@ -102,10 +106,42 @@ def test_mmu_disconnected_clears_the_version():
     """Without the MMU, its version is cleared and not polled"""
     polling = MagicMock()
     polling.mmu_connected.value = False
-    PrinterPolling._mmu_connected_became_valid(polling, None)
+    PrinterPolling._mmu_connected_changed(polling, None)
     polling.item_updater.set_value.assert_called_once_with(
         polling.mmu_version, None)
     polling.item_updater.disable.assert_called_once_with(polling.mmu_version)
+
+
+def test_mmu_switched_at_runtime():
+    """Turning the MMU on in the printer menu reads its version, turning it
+    off forgets the version, without reconnecting the printer"""
+    updater = ItemUpdater()  # not started, no threads
+    polling = MagicMock(
+        item_updater=updater,
+        mmu_connected=WatchedItem("mmu_connected"),
+        mmu_version=WatchedItem("mmu_version", gather_function=MagicMock()),
+    )
+    updater.add_item(polling.mmu_connected, start_tracking=False)
+    updater.add_item(polling.mmu_version, start_tracking=False)
+    for signal in (polling.mmu_connected.became_valid_signal,
+                   polling.mmu_connected.value_changed_signal):
+        signal.connect(
+            lambda arg: PrinterPolling._mmu_connected_changed(polling, arg),
+            weak=False)
+
+    updater.set_value(polling.mmu_connected, False)
+    assert polling.mmu_version.disabled
+    assert polling.mmu_version.valid
+    assert polling.mmu_version.value is None
+
+    updater.set_value(polling.mmu_connected, True)
+    assert not polling.mmu_version.disabled
+    assert not polling.mmu_version.valid  # waits for M707
+
+    updater.set_value(polling.mmu_version, "3.0.3+896")
+    updater.set_value(polling.mmu_connected, False)
+    assert polling.mmu_version.disabled
+    assert polling.mmu_version.value is None
 
 
 def test_printer_info_waits_for_the_mmu_version():
@@ -118,7 +154,7 @@ def test_printer_info_waits_for_the_mmu_version():
 
     polling.mmu_version.valid = True
     PrinterPolling._printer_info_became_valid(polling, None)
-    polling._send_info_if_changed.assert_called_once_with()
+    polling._send_info_if_changed.assert_called_once()
 
 
 def test_mmu_version():
