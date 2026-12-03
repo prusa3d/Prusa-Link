@@ -9,6 +9,34 @@ PrusaLink also has a local web interface,
 [Prusa-Link-Web](https://github.com/prusa3d/Prusa-Link-Web), for printing and
 managing files without Prusa Connect.
 
+## Supported printers and the MMU
+
+PrusaLink needs the printer firmware 3.14.0 or newer.
+
+The printer firmware talks only to the one MMU firmware version it was
+released with, so update both together:
+
+| Printer firmware | MMU firmware |
+|------------------|--------------|
+| 3.14.0           | 3.0.2        |
+| 3.14.1           | 3.0.3        |
+
+The MMU firmware 3.0.4 is meant for the Buddy printers and does not work with
+these. The MMU firmware 1.0.6 does not work with them either. With any other
+version the printer shows an error and leaves the MMU off; PrusaLink then sees
+the printer without the MMU.
+
+Turn the MMU on in the printer menu; PrusaLink then reports it to Prusa
+Connect with its firmware version and five slots, and passes on the active
+slot, what the MMU is doing and its errors. PrusaLink notices the MMU turned
+on or off within half a minute, without a restart.
+
+The MMU firmware 3 runs on the MMU3 and the MMU2S. Prusa supports the MMU3
+with the MK3S and MK3S+ officially; the MMU2S with the MK3S or MK2.5S should
+work as well. The firmware of the MK2.5 and MK3 reports an MMU too, so
+PrusaLink handles it the same way, but these setups are not officially
+supported.
+
 ## Setup
 
 The easiest way is the ready-made SD card image for the Raspberry Pi; follow

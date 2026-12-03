@@ -8,7 +8,10 @@
     * Accept temperature reports without the PINDA temperature
     * Strip whitespace from API keys, so keys pasted with a trailing newline no longer cause misleading upload failures
     * Fix a crash when rebooting a multi-instance PrusaLink
-    * Fix a CRC issue
+    * Accept the one character long checksum in the MMU firmware 3.0.3 messages, so a printer with the MMU no longer stays BUSY
+    * Detect the MMU on the MK2.5, MK2.5S and MK3 too, not only on the MK3S
+    * Accept the MK3 with the MMU enabled, it was refused as an unsupported printer
+    * Notice the MMU turned on or off in the printer menu while PrusaLink runs, including its firmware version
     * Start even when the power panic file is empty or damaged, for example after a power loss; the file is ignored and deleted (#1015)
     * Write the power panic file so that a power loss during the write cannot damage it
     * Point the setup wizard to the Prusa Downloads page and the Prusa-Firmware GitHub releases for the latest stable firmware
