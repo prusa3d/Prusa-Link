@@ -1,57 +1,68 @@
-# PrusaLink multi instance
-In this mode, an instance of PrusaLink is created for each new printer
-detected on any of the USB ports of the host system, allowing the user
-to connect multiple printers using a single Raspberry Pi.
+# PrusaLink multi-instance
+
+In the multi-instance mode, PrusaLink starts a separate instance for every
+printer connected to a USB port of the host, so a single Raspberry Pi can
+serve several printers.
 
 ## Setup
-The multi instance image requires the same setup as the regular one,
-but there are some differences
 
-1) The multi-instance manager does not connect to printers on the GPIO
-pins as the device udev auto-detection in Linux does not work on those
-2) Cameras automatically connect to the first instance only. If you wish
-to use for example a camera for each printer, you'll need to manually
-copy over relevant configuration
-3) In this image, the manager of these PrusaLink instances is run as root.
-However web interface of the instance manager is run under the user account.
+The multi-instance image is set up the same way as the regular one, with
+these differences:
+
+1. The manager does not connect to printers on the GPIO pins: it finds the
+   printers by the udev device detection of Linux, which does not see them.
+2. Cameras connect to the first instance only. To use a camera with each
+   printer, move their configuration by hand (see [Cameras](#cameras)).
+3. The instance manager runs as root, its web interface runs under the user
+   account.
+
+Each instance has its own configuration file `/etc/prusalink/prusalink<N>.ini`
+and its own data directory `/home/<username>/PrusaLink<N>`, where `<N>` is the
+number of the printer. The data directory holds the printer settings
+(`prusa_printer_settings.ini`) and the working files of the instance, such as
+its PID file and the power panic file.
 
 ### Cameras
-The temporary process of connecting multiple cameras is not user friendly
-and requires manual work. This will change in the future.
-The process is as follows:
-1) Connect all cameras you wish to use and let them connect to the first
-instance
-2) Open the web interface of the first instance and under cameras, save
-every camera manually. This will create a configuration section for each
-camera in `prusa_printer_settings.ini` of the first instance
-3) Using ssh, navigate to `/etc/prusalink/prusalink1.ini` and open it
-4) Turn off the camera auto-detection in the first instance by adding
-this section into the file
-    ```
+
+Assigning cameras to instances is a manual process for now:
+
+1. Connect all the cameras you want to use and let them connect to the first
+   instance.
+2. Open the web interface of the first instance and save every camera under
+   Cameras. This creates a configuration section for each camera in
+   `prusa_printer_settings.ini` of the first instance.
+3. Over SSH, open `/etc/prusalink/prusalink1.ini`.
+4. Turn off the camera auto-detection of the first instance by adding this
+   section to the file:
+    ```ini
     [cameras]
     auto_detect = False
     ```
-5) Navigate to `/home/<username>/PrusaLink1` and open
-`prusa_printer_settings.ini`
-6) Move the section corresponding to each camera over to the instance in which
-you wish to use it. The camera sections have hashes as names,
-the order of which is noted in the section `[camera_order]`
-7) Move the camera order entry for each camera as well.
-A camera order section with a single camera in it looks like this
-    ```
+5. Open `/home/<username>/PrusaLink1/prusa_printer_settings.ini`.
+6. Move the section of each camera to `prusa_printer_settings.ini` of the
+   instance that should use it. The camera sections are named by hashes, their
+   order is in the `[camera_order]` section.
+7. Move the camera order entry of each camera as well. A `[camera_order]`
+   section with a single camera looks like this:
+    ```ini
     [camera_order]
     1 = asdfghjkl
     ```
-8) After a reboot, the cameras should be connected to the correct instances
+8. After a reboot, the cameras are connected to the right instances.
 
 ## Running the manager
-To run PrusaLink in the multi-instance mode run `prusalink-manager start`
-as root. There are other options allowing you to specify which user to run the
-instances and web under. The default is UID = 1000
 
-Here's the help output of prusalink-manager
+To run PrusaLink in the multi-instance mode, run `prusalink-manager start` as
+root. Other options set the user that runs the instances and the web
+interface and stores their data; the default is the user with UID 1000.
+
+The help output of `prusalink-manager --help`:
 
 ```
+usage: prusalink-manager [-h] [-i] [-d] [-u USERNAME]
+                         [-p PREPEND_EXECUTABLES_WITH]
+                         {start,stop,clean,rescan} ...
+
 Multi-instance suite for PrusaLink
 
 positional arguments:

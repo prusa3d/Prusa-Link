@@ -1,45 +1,56 @@
 # PrusaLink
 
-PrusaLink is a compatibility layer between 8-bit Prusa 3D printers
-(MK2.5, MK2.5S, MK3, MK3S and MK3S+) and PrusaConnect, which lets you
-control and monitor your 3D printer from anywhere.
-Get more info at [connect.prusa3d.com](https://connect.prusa3d.com/)
+PrusaLink connects the 8-bit Prusa 3D printers (MK2.5, MK2.5S, MK3, MK3S and
+MK3S+) to [Prusa Connect](https://connect.prusa3d.com/), so you can control
+and monitor your printer from anywhere. It runs on a Raspberry Pi attached to
+the printer, or on any Linux computer connected to it over USB.
 
-PrusaLink also provides a local web interface:
-[Prusa-Link-Web](https://github.com/prusa3d/Prusa-Link-Web)
-
+PrusaLink also has a local web interface,
+[Prusa-Link-Web](https://github.com/prusa3d/Prusa-Link-Web), for printing and
+managing files without Prusa Connect.
 
 ## Setup
-To use PrusaLink please follow our
-[Setup Guide](https://help.prusa3d.com/guide/prusalink-and-prusa-connect-mk3-s-_221744)
+
+The easiest way is the ready-made SD card image for the Raspberry Pi; follow
+the [setup guide](https://help.prusa3d.com/guide/prusalink-and-prusa-connect-mk3-s-_221744).
 
 ### Login
-If you wish to log into the console environment and haven't changed the
-credentials, you'll need these default ones:
+
+To log into the console of the image, use the default credentials (unless
+you changed them):
 
 ```
 username: jo
 password: raspberry
 ```
 
-## Dev Setup
-If using the Raspberry Pi pins, follow the guide above for the hardware
-preparation. Pins can be used even on regular (non-Zero) Pis
-through Dupont jumper cables. Just make sure those make proper contact
-with the Einsy board. A connection over USB is also possible,
-making PrusaLink compatible with pretty much any Linux system,
-but since the RPi has been used as a reference, please excuse the Debian
-specific instructions.
+### Configuring PrusaLink on the SD card
 
-If using the Pi, create your micro SD card the usual way,
-a Lite image will do nicely.
-Just in case, here's a guide: https://www.youtube.com/watch?v=ntaXWS8Lk34
+To configure PrusaLink on an SD card made from our image, put your
+`prusalink.ini` or `prusa_printer_settings.ini` into the boot partition of the
+card (the only one Windows and macOS show). They are copied to their default
+locations on the next boot.
 
-### UART over GPIO pins
-On some RPis, the main UART is handling Bluetooth, so the printer
-communication would get handled by a miniUART, which doesn't work for us.
-To disable Bluetooth, add these lines into `config.txt` which is located in
-the Pi's boot partition.
+## Installing on your own system
+
+### Hardware
+
+Follow the setup guide above to prepare the printer. The Raspberry Pi pins
+work on regular (non-Zero) Pis too, through Dupont jumper cables; just make
+sure they make proper contact with the Einsy board. A USB connection works
+as well, which makes PrusaLink usable on almost any Linux system. The
+Raspberry Pi is the reference platform, so the instructions below are for
+Debian based systems.
+
+On a Pi, prepare the micro SD card the usual way, a Lite image is enough
+(here is a [video guide](https://www.youtube.com/watch?v=ntaXWS8Lk34)).
+
+### UART over the GPIO pins
+
+On some Raspberry Pis the main UART is used for Bluetooth, which would leave
+the printer to the mini UART, and that does not work. To disable Bluetooth,
+add these lines to `config.txt` in the boot partition of the Pi:
+
 ```ini
 [all]
 enable_uart=1
@@ -47,91 +58,90 @@ dtoverlay=disable-bt
 ```
 
 ### Installation
-PrusaLink needs libpcap headers installed to name its OS threads.
-Git and Pip are needed for installation, while pigpio is only needed if the
-RPi GPIO pins are to be used.
+
+PrusaLink needs the libcap headers to name its OS threads. Git and pip are
+needed for the installation, pigpio only for the Raspberry Pi GPIO pins.
 
 ```bash
 sudo apt install git python3-pip pigpio libcap-dev libmagic1 libturbojpeg0 libatlas-base-dev python3-numpy libffi-dev libopenblas0
 
-# If you are using different distro (e.g. Ubuntu), use libturbojpeg library
+# On other distributions (e.g. Ubuntu) the library is called libturbojpeg
 # instead of libturbojpeg0
 
-# for the Raspberry Pi camera module support
-# pre-installed on the newer Raspberry Pi OS images post September 2022
+# For the Raspberry Pi camera module; pre-installed on Raspberry Pi OS
+# images since September 2022
 sudo apt install -y python3-libcamera --no-install-recommends
 
 pip install PrusaLink
 
-# Or install straight from GitHub
+# Or install the development version from GitHub
 pip install git+https://github.com/prusa3d/gcode-metadata.git
 pip install git+https://github.com/prusa3d/Prusa-Link.git
 ```
 
-## Config
-PrusaLink behavior can be altered using command arguments and configuration
-files. The default configuration path is `/etc/prusalink/prusalink.ini` and
-does not get created automatically. The configuration documentation can be
-found under `prusa/link/data/prusalink.ini`. The executable argument
-documentation is provided in the standard help text screen shown after
-running `prusalink --help`
-
-The `prusa_printer_settings.ini` file is created by the PrusaLink wizard,
-and can be downloaded from the PrusaConnect settings page once you
- register your printer.
-
-### Configuring PrusaLink on the SD card
-If you need to manually configure PrusaLink on the SD created from our image,
-it now comes with an auto-copy script. Put your `prusalink.ini` or
-`prusa_printer_settings.ini` files into the boot portion of the SD,
-*That's the only one that shows up under Windows or Mac,*
-and they will get copied over to their default locations on the next boot.
-
 ### Permission denied
-Make sure the user you're running PrusaLink under is a member of the group
-**dialout**. To add it, run
 
-```sudo usermod -a -G dialout <username>```
-
-then log out and in with that user.
-
-### Access on port 80
-PrusaLink has a local web interface, to make it accessible
-on the default port 80, either start it as root and configure the user to which
-it should de-elevate itself after the web server is up, or start it as a normal
-user on port 8080 - or any other, then redirect the port 80 to the port
-PrusaLink is listening on using these commands.
-
-### Running behind a reverse-proxy
-If you got a proxy that changes the URI path, add the
-X-Forwarded-Prefix header. PrusaLink will use it to construct the correct
-URLs for the web interface.
+The user running PrusaLink has to be a member of the **dialout** group to
+access the serial port. Add it with
 
 ```bash
-# use -i to specify the interface affected
+sudo usermod -a -G dialout <username>
+```
+
+then log out and in again.
+
+## Configuration
+
+PrusaLink is configured by command line arguments and configuration files.
+The default configuration file is `/etc/prusalink/prusalink.ini`; it is not
+created automatically. All the options are documented in
+[`prusa/link/data/prusalink.ini`](prusa/link/data/prusalink.ini), the
+arguments in `prusalink --help` (see [Usage](#usage)).
+
+The `prusa_printer_settings.ini` file is created by the PrusaLink setup
+wizard. You can also download it from the printer settings in Prusa Connect
+once your printer is registered.
+
+### Access on port 80
+
+To serve the web interface on the default port 80, either start PrusaLink as
+root and configure the user it switches to once the web server is up, or run
+it as a normal user on port 8080 (or any other) and redirect port 80 to it:
+
+```bash
+# use -i to limit the rule to one interface
 iptables -t nat -A PREROUTING -p tcp --dport 80 -j REDIRECT --to-port 8080
 ```
-PrusaLink advertises itself on the local network. This makes it visible
-in PrusaSlicer under Physical Printers -> Browse. To advertise port 80,
-the instance has to be able to ping itself. This can be done by setting up a
-similar redirect on the loopback interface
+
+PrusaLink advertises itself on the local network, so PrusaSlicer finds it
+under Physical Printers -> Browse. To advertise port 80, the instance has to
+reach itself on it, so add a similar redirect on the loopback interface:
+
 ```bash
 iptables -t nat -I OUTPUT -p tcp -o <loopback device name> -d localhost --dport 80 -j REDIRECT --to-ports 8080
 ```
 
-### Multi-instance
-If you want to connect multiple printers to a single pi, have a look at
-[MULTIINSTANCE.md](MULTIINSTANCE.md)
+### Running behind a reverse proxy
+
+If your proxy changes the URI path, set the `X-Forwarded-Prefix` header.
+PrusaLink uses it to build the correct URLs of the web interface.
+
+### Multiple printers
+
+To connect more printers to a single Raspberry Pi, see
+[MULTIINSTANCE.md](MULTIINSTANCE.md).
 
 ## Usage
-By default, the executable starts the daemon process and exits.
-The executable is called `prusalink` and can be used to control the daemon,
-if you want to run it in your terminal instead, use the `-f` option
-To get the most recent help screen use `prusalink --help`, here's
-what it says in 0.7.0
+
+The `prusalink` executable controls the daemon: by default it starts the
+daemon in the background and exits. Use `-f` to run PrusaLink in the
+foreground of your terminal instead. `prusalink --help` shows all the
+options:
+
 ```
 usage: prusalink [-h] [-f] [-c <file>] [-p <FILE>] [-a <ADDRESS>] [-t <PORT>]
-                 [-I] [-s <PORT>] [-i] [-d] [-l MODULE_LOG_LEVEL] [--profile]
+                 [-I] [-s <PORT>] [-n PRINTER_NUMBER] [-i] [-d]
+                 [-l MODULE_LOG_LEVEL] [--profile] [--version]
                  [command]
 
 PrusaLink daemon.
@@ -155,10 +165,34 @@ options:
   -I, --link-info       /link-info debug page
   -s <PORT>, --serial-port <PORT>
                         Serial (printer's) port or 'auto'
+  -n PRINTER_NUMBER, --printer-number PRINTER_NUMBER
+                        Multi-instance printer number to show in wizard
   -i, --info            more verbose logging level INFO is set
   -d, --debug           DEBUG logging level is set
   -l MODULE_LOG_LEVEL, --module-log-level MODULE_LOG_LEVEL
                         sets the log level of any submodule(s). use
                         <module_path>=<log_level>
   --profile             Use cProfile for profiling application.
+  --version             Print out version info and exit
 ```
+
+## Power panic recovery
+
+When PrusaLink prints a file itself (not from the printer's SD card), it
+keeps the position of the print in the `power_panic` file in its data
+directory (the home directory by default, see `power_panic_file` in
+`prusalink.ini`). After a power loss, the printer offers to continue the print
+from there. The file is deleted when the print ends. An empty or damaged file,
+which a power loss can leave behind, is ignored and deleted when PrusaLink
+starts, so it never prevents PrusaLink from starting.
+
+## Development
+
+How to run PrusaLink from the source, run the tests and send changes is
+described in [CONTRIBUTING.md](CONTRIBUTING.md). The changes between the
+versions are in the [ChangeLog](ChangeLog).
+
+## License
+
+PrusaLink is licensed under the GNU General Public License, version 3 only
+(`GPL-3.0-only`); see [LICENSE](LICENSE).
