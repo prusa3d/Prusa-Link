@@ -381,9 +381,14 @@ class FilePrinter(metaclass=MCSingleton):
             gcode_number=gcode_number,
             using_rip_port=self.model.serial_adapter.using_port.is_rpi_port,
         )
-        with open(self.data.pp_file_path, "w", encoding="UTF-8") as pp_file:
+        # Write a new file and replace the old one with it, so a power loss
+        # during the write cannot leave an empty or half written file
+        tmp_path = self.data.pp_file_path + ".tmp"
+        with open(tmp_path, "w", encoding="UTF-8") as pp_file:
             pp_file.write(json.dumps(data.dict()))
+            pp_file.flush()
             os.fsync(pp_file)  # make sure this gets written to storage
+        os.replace(tmp_path, self.data.pp_file_path)
 
     def serial_message_number_changed(self, message_number):
         """Updates the pairing of the FW message number to gcode line number
