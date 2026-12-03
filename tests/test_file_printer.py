@@ -1,5 +1,6 @@
 """Tests of the file (serial) printing, run in the test's own thread"""
 import json
+import os
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -182,6 +183,23 @@ def test_normal_print(printer, tmp_path, enqueued):
     assert not printer.data.enqueued
     printer.print_stats.reset_stats.assert_called_once_with()
     assert not printer.pp_exists
+
+
+def test_print_ends_without_pp_file(printer, tmp_path, enqueued):
+    """A pp file deleted during the print does not break its end"""
+    path = gcode_file(tmp_path, "G28\n")
+    start(printer, path)
+    printer._print(None)  # no pp file written during the print
+    assert enqueued[-1][0] == "M77"
+    assert printer.data.printing is False
+
+
+def test_print_with_unremovable_pp_file(printer, tmp_path, caplog):
+    """A pp path that cannot be removed does not stop a new print"""
+    os.mkdir(printer.data.pp_file_path)
+    start(printer, gcode_file(tmp_path, "G28\n"))
+    assert printer.data.printing is True
+    assert "Cannot remove the power panic file" in caplog.text
 
 
 def test_stopped_print(printer, tmp_path, enqueued):

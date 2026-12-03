@@ -102,13 +102,24 @@ class FilePrinter(metaclass=MCSingleton):
         """Checks whether a file created on power panic exists"""
         return os.path.exists(self.data.pp_file_path)
 
+    def _remove_pp_file(self) -> None:
+        """Removes the power panic file, a missing one is fine and one that
+        cannot be removed must not stop the print"""
+        try:
+            os.remove(self.data.pp_file_path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            log.warning("Cannot remove the power panic file %s: %s",
+                        self.data.pp_file_path, error)
+
     def print(self, os_path: str, from_gcode_number=None) -> None:
         """Starts a file print for the supplied path"""
         if self.data.printing:
             raise RuntimeError("Cannot print two things at once")
 
-        if from_gcode_number is None and self.pp_exists:
-            os.remove(self.data.pp_file_path)
+        if from_gcode_number is None:
+            self._remove_pp_file()
 
         self.data.file_path = os_path
         self.thread = Thread(target=self._print,
@@ -236,7 +247,7 @@ class FilePrinter(metaclass=MCSingleton):
         if self.data.power_panic:
             return
 
-        os.remove(self.data.pp_file_path)
+        self._remove_pp_file()
         self.do_instruction("M77")  # stop printer's print timer
 
         self.data.printing = False
