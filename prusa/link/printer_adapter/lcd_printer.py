@@ -86,6 +86,9 @@ TO_TRANSFER_TYPES = {TransferType.TO_CONNECT, TransferType.TO_CLIENT}
 
 ERROR_GRACE = 15
 
+# Characters of one display line PrusaLink writes to
+LINE_LENGTH = 19
+
 RECOVERY_PRIORITY = 60
 PRINT_PRIORITY = 50
 WIZARD_PRIORITY = 40
@@ -159,11 +162,12 @@ class LCDPrinter(metaclass=MCSingleton):
         self.carousel.set_priority(self.recovery_screen, RECOVERY_PRIORITY)
 
         wait_zip = zip(["Please wait"] * 7, ["." * i for i in range(1, 8)])
-        wait_text = "".join(("".join(i).ljust(19) for i in wait_zip))
+        wait_text = "".join(
+            ("".join(i).ljust(LINE_LENGTH) for i in wait_zip))
         self.carousel.set_text(self.wait_screen,
                                wait_text,
                                scroll_delay=1.5,
-                               scroll_amount=19,
+                               scroll_amount=LINE_LENGTH,
                                first_line_extra=0,
                                last_line_extra=0)
 
@@ -315,15 +319,16 @@ class LCDPrinter(metaclass=MCSingleton):
 
                 # No scrolling errors, just a screen worth of explanations
                 # and another one for the IP address
-                text = ERROR_MESSAGES[error][:19].ljust(19)
+                text = ERROR_MESSAGES[error][:LINE_LENGTH]
+                text = text.ljust(LINE_LENGTH)
                 log.warning("Displaying an error message %s", text)
 
                 ip = self.model.ip_updater.local_ip
                 if ip is not None:
-                    text += f"see {ip}".ljust(19)
+                    text += f"see {ip}".ljust(LINE_LENGTH)
                 self.carousel.set_text(self.error_screen,
                                        text,
-                                       scroll_amount=19,
+                                       scroll_amount=LINE_LENGTH,
                                        last_line_extra=8)
 
             if self.model.job.job_state == JobState.IN_PROGRESS:
@@ -431,9 +436,9 @@ class LCDPrinter(metaclass=MCSingleton):
             if self.ready_screen.conditions != conditions:
                 self.ready_screen.conditions = conditions
                 self.carousel.set_text(self.ready_screen,
-                                       "Ready to print".ljust(19) +
-                                       f"{ip}".ljust(19),
-                                       scroll_amount=19,
+                                       "Ready to print".ljust(LINE_LENGTH) +
+                                       f"{ip}".ljust(LINE_LENGTH),
+                                       scroll_amount=LINE_LENGTH,
                                        scroll_delay=4,
                                        last_line_extra=5)
         else:
@@ -461,9 +466,9 @@ class LCDPrinter(metaclass=MCSingleton):
                 self.idle_screen.conditions = conditions
                 if speed != 42:
                     self.carousel.set_text(self.idle_screen,
-                                           "PrusaLink OK.".ljust(19) +
-                                           f"{ip_text}".ljust(19),
-                                           scroll_amount=19,
+                                           "PrusaLink OK.".ljust(LINE_LENGTH) +
+                                           f"{ip_text}".ljust(LINE_LENGTH),
+                                           scroll_amount=LINE_LENGTH,
                                            last_line_extra=12)
                 else:
                     self.carousel.set_text(
@@ -582,5 +587,5 @@ class LCDPrinter(metaclass=MCSingleton):
 
     @through_queue
     def print_message(self, line: LCDLine):
-        """Print a message at most 19 chars long"""
+        """Print a message at most LINE_LENGTH chars long"""
         self.carousel.add_message(line)
