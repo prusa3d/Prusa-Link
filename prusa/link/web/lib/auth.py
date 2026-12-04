@@ -61,12 +61,13 @@ def check_api_digest(func):
         if not prusa_link or not prusa_link.printer:
             raise HTTPException(state.HTTP_SERVICE_UNAVAILABLE)
 
-        if 'X-Api-Key' not in req.headers:
+        api_key = sanitize_api_key(app.api_key)
+        if 'X-Api-Key' not in req.headers or not api_key:
+            # Without a configured key, X-Api-Key cannot authorize anything
             check_digest(req)
             return func(req, *args, **kwargs)
 
-        api_key = sanitize_api_key(req.headers.get('X-Api-Key'))
-        if api_key != sanitize_api_key(app.api_key):
+        if sanitize_api_key(req.headers.get('X-Api-Key')) != api_key:
             res = Response(data="Bad X-Api-Key.",
                            status_code=state.HTTP_FORBIDDEN)
             raise HTTPException(res)

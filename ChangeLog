@@ -7,6 +7,7 @@
     * Report the end of a file upload via PUT, so Connect and other clients get the transfer finished event
     * Accept temperature reports without the PINDA temperature
     * Strip whitespace from API keys, so keys pasted with a trailing newline no longer cause misleading upload failures
+    * Always require the HTTP Digest login when no API key is set, whatever the X-Api-Key header contains (thanks to nsqk6)
     * Fix a crash when rebooting a multi-instance PrusaLink
     * Fix a CRC issue
     * Start even when the power panic file is empty or damaged, for example after a power loss; the file is ignored and deleted (#1015)

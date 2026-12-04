@@ -65,13 +65,13 @@ def test_set_digest():
     assert digest != auth.set_digest("other", "pass")
 
 
-def _app(prusa_link=True):
+def _app(prusa_link=True, api_key="secret"):
     printer = Mock() if prusa_link else None
     return SimpleNamespace(
         daemon=SimpleNamespace(
             prusa_link=SimpleNamespace(printer=printer) if prusa_link
             else None),
-        api_key="secret")
+        api_key=api_key)
 
 
 def test_check_config():
@@ -115,6 +115,31 @@ def test_check_api_digest_falls_back_to_digest():
             patch.object(auth, "check_digest") as check_digest:
         assert auth.check_api_digest(handler)(req) == "ok"
     check_digest.assert_called_once_with(req)
+
+
+@pytest.mark.parametrize("header", ["", "   ", "anything"])
+@pytest.mark.parametrize("api_key", [None, "", "  "])
+def test_check_api_digest_without_configured_key(api_key, header):
+    """Without a configured key, X-Api-Key never replaces the HTTP digest"""
+    handler = Mock()
+    req = SimpleNamespace(headers={"X-Api-Key": header})
+    with patch.object(auth, "app", _app(api_key=api_key)):
+        with pytest.raises(HTTPException) as exc:
+            auth.check_api_digest(handler)(req)
+    assert exc.value.status_code == 401
+    handler.assert_not_called()
+
+
+@pytest.mark.parametrize("header", ["", "   "])
+def test_check_api_digest_empty_key(header):
+    """An empty X-Api-Key does not match a configured key"""
+    handler = Mock()
+    req = SimpleNamespace(headers={"X-Api-Key": header})
+    with patch.object(auth, "app", _app()):
+        with pytest.raises(HTTPException) as exc:
+            auth.check_api_digest(handler)(req)
+    assert exc.value.status_code == 403
+    handler.assert_not_called()
 
 
 def test_check_digest_missing_header():
