@@ -1,29 +1,50 @@
 #!/bin/bash
+# Moves the configuration files the user put into the boot partition of the
+# SD card to their places. Runs as root from rc.local.
+
 USERNAME=$(id -nu 1000)
-HOME_DIR=$(eval echo "~$USERNAME")
-P_SOURCE="/boot/prusa_printer_settings.ini"
+HOME_DIR=$(getent passwd 1000 | cut -d: -f6)
+
+# Raspberry Pi OS Bookworm mounts the boot partition at /boot/firmware,
+# the older releases at /boot
+if mountpoint -q /boot/firmware; then
+    BOOT_DIR="/boot/firmware"
+else
+    BOOT_DIR="/boot"
+fi
+
+P_SOURCE="$BOOT_DIR/prusa_printer_settings.ini"
 P_DESTINATION="$HOME_DIR/prusa_printer_settings.ini"
-if test -f $P_SOURCE; then
+if test -f "$P_SOURCE"; then
     echo "Using the new printer settings from the boot partition!" | logger
-    mv $P_SOURCE $P_DESTINATION
-    chown $USERNAME $P_DESTINATION
-    chgrp $USERNAME $P_DESTINATION
-    chmod 644 $P_DESTINATION
+    # The home belongs to the user, so write there only as the user
+    if runuser -u "$USERNAME" -- \
+            install -m 644 /dev/stdin "$P_DESTINATION" < "$P_SOURCE"; then
+        rm -f "$P_SOURCE"
+    else
+        echo "Could not copy the printer settings to $P_DESTINATION" | logger
+    fi
 else
     echo "No file to overwrite the current printer settings with." | logger
 fi
 
-S_SOURCE="/boot/prusalink.ini"
+S_SOURCE="$BOOT_DIR/prusalink.ini"
 S_DESTINATION="/etc/prusalink/prusalink.ini"
 S_DESTINATION_DIR="/etc/prusalink"
-if test -f $S_SOURCE; then
+if test -f "$S_SOURCE"; then
     echo "Using the new app config from the boot partition!" | logger
-    if ! test -d S_DESTINATION_DIR ; then
+    if ! test -d "$S_DESTINATION_DIR"; then
         echo "Creating a folder at $S_DESTINATION_DIR" | logger
-        mkdir $S_DESTINATION_DIR
+        mkdir -p "$S_DESTINATION_DIR"
     fi
-    mv $S_SOURCE $S_DESTINATION
-    chmod 644 $S_DESTINATION
+    if install -m 644 "$S_SOURCE" "$S_DESTINATION"; then
+        rm -f "$S_SOURCE"
+    else
+        echo "Could not copy the app config to $S_DESTINATION" | logger
+    fi
 else
     echo "No file to overwrite the current app config with." | logger
 fi
+
+# rc.local stops on an error, PrusaLink has to start even if this failed
+exit 0
