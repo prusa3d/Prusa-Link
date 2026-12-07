@@ -1,23 +1,33 @@
 """Tests of the printer type and the MMU detection in the printer polling"""
-from unittest.mock import MagicMock
+import re
+from unittest.mock import MagicMock, patch
 
 import pytest
 from prusa.connect.printer.const import PrinterType
 
 from prusa.link.const import MMU_TYPE_CODES, PRINTER_TYPES  # type:ignore
+from prusa.link.printer_adapter import (  # type:ignore
+    printer_polling as module,
+)
 from prusa.link.printer_adapter.printer_polling import (  # type:ignore
     PrinterPolling,
 )
 from prusa.link.printer_adapter.structures.item_updater import (  # type:ignore  # noqa: E501
+    GatherInterrupted,
     ItemUpdater,
     WatchedItem,
 )
 from prusa.link.printer_adapter.structures.regular_expressions import (  # type:ignore  # noqa: E501
+    M27_OUTPUT_REGEX,
     MMU_BUILD_REGEX,
     MMU_MAJOR_REGEX,
     MMU_MINOR_REGEX,
     MMU_REVISION_REGEX,
     PRINTER_TYPE_REGEX,
+)
+from prusa.link.serial.instruction import (  # type:ignore
+    MandatoryMatchableInstruction,
+    MatchableInstruction,
 )
 
 # pylint: disable=protected-access
@@ -170,3 +180,91 @@ def test_mmu_version():
     polling.do_matchable.side_effect = \
         lambda gcode, *_, **__: answers[gcode]
     assert PrinterPolling._get_mmu_version(polling) == "3.0.3+896"
+
+
+def answered(lines, force=False):
+    """A sent M27 P which captured the lines and got confirmed"""
+    instruction = MandatoryMatchableInstruction(
+        "M27 P", capture_matching=M27_OUTPUT_REGEX)
+    instruction.sent()
+    for line in lines:
+        instruction.output_captured("serial", M27_OUTPUT_REGEX.match(line))
+    instruction.confirm(force=force)
+    return instruction
+
+
+def polling_with(instruction, waited=True):
+    """A polling, whose serial queue hands out the instruction"""
+    polling = MagicMock()
+    polling._wait_for_answer.side_effect = \
+        lambda instr: PrinterPolling._wait_for_answer(polling, instr)
+    polling.do_multimatch.side_effect = \
+        lambda *args, **kwargs: PrinterPolling.do_multimatch(
+            polling, *args, **kwargs)
+    polling.do_matchable.side_effect = \
+        lambda *args, **kwargs: PrinterPolling.do_matchable(
+            polling, *args, **kwargs)
+    return polling, [
+        patch.object(module, "enqueue_matchable", return_value=instruction),
+        patch.object(module, "wait_for_instruction", return_value=waited),
+    ]
+
+
+def run_m27(instruction, waited=True):
+    """Polls M27 P answered by the instruction"""
+    polling, patches = polling_with(instruction, waited)
+    with patches[0], patches[1]:
+        return polling, PrinterPolling._get_m27(polling)
+
+
+def test_m27_answered():
+    """The print state, path and progress are read from M27 P"""
+    instruction = answered(["/usb/model.gco",
+                            "SD printing byte 50/100", "1:05"])
+    polling, state = run_m27(instruction)
+    assert state is not None
+    polling._parse_byte_position.assert_called_once()
+    polling._parse_sd_seconds_printing.assert_called_once()
+
+
+def test_m27_flushed_is_interrupted():
+    """M27 P thrown out of the serial queue (printer reset, print stop)
+    is not an error, the gather is only retried"""
+    with pytest.raises(GatherInterrupted):
+        run_m27(answered([], force=True))
+
+
+def test_m27_flushed_with_partial_output_is_interrupted():
+    """A partial answer before the flush is not used"""
+    with pytest.raises(GatherInterrupted):
+        run_m27(answered(["/usb/model.gco"], force=True))
+
+
+def test_m27_not_waited_for_is_interrupted():
+    """Stopping the polling while waiting is not an error"""
+    instruction = MandatoryMatchableInstruction(
+        "M27 P", capture_matching=M27_OUTPUT_REGEX)
+    with pytest.raises(GatherInterrupted):
+        run_m27(instruction, waited=False)
+
+
+def test_matchable_flushed_is_interrupted():
+    """The single line gathers are interrupted the same way"""
+    instruction = MandatoryMatchableInstruction(
+        "M220", capture_matching=re.compile(r".*"))
+    instruction.sent()
+    instruction.confirm(force=True)
+    polling, patches = polling_with(instruction)
+    with patches[0], patches[1], pytest.raises(GatherInterrupted):
+        PrinterPolling._get_speed_multiplier(polling)
+
+
+def test_matchable_without_match_is_an_error():
+    """An answered instruction without the expected output still fails"""
+    instruction = MatchableInstruction(
+        "M220", capture_matching=re.compile(r".*"))
+    instruction.sent()
+    instruction.confirm()
+    polling, patches = polling_with(instruction)
+    with patches[0], patches[1], pytest.raises(RuntimeError):
+        PrinterPolling._get_speed_multiplier(polling)
