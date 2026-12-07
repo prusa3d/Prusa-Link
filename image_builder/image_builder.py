@@ -53,6 +53,8 @@ SACRIFICIAL_IMAGE_NAME = "sacrificial_image.img"
 IMAGE_NAME = "image.img"
 SHRUNK_IMAGE_NAME = "shrunk_image.img"
 OUTPUT_IMAGE_PATTERN = "prusalink{mode}{version}.img"
+# Relative to the root file system, the start scripts run it from there
+BOOT_SCRIPT_PATH = "usr/local/sbin/prusalink-boot"
 BOOTFS_MOUNT = "image_bootfs"
 ROOTFS_MOUNT = "image_rootfs"
 KERNEL_NAME = "kernel8.img"
@@ -205,6 +207,16 @@ def insert_from_file_before_line(to_file, from_file, search=None, index=None):
 
     with open(to_file, "w", encoding="utf-8") as file:
         file.writelines(result)
+
+
+def install_boot_script(rootfs):
+    """Installs the boot script, which rc.local runs as root, so that only
+    root can change it"""
+    path = join(rootfs, BOOT_SCRIPT_PATH)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    copyfile(join(BUILDER_DATA_PATH, "prusalink-boot"), path)
+    os.chown(path, 0, 0)
+    os.chmod(path, 0o755)
 
 
 def mount_image(image_name, expand=False):
@@ -524,6 +536,9 @@ def build_image():
         from_file=join(BUILDER_DATA_PATH, "first-boot.sh"),
         index=1,
     )
+
+    print("Installing the boot script")
+    install_boot_script(ROOTFS_MOUNT)
 
     print("Adding the start script")
     if args.multi_instance:
