@@ -1,4 +1,5 @@
 """Tests of the SD card and the MMU handling of the PrusaLink class"""
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,10 +9,14 @@ from prusa.connect.printer.const import (
     Event,
     MMUType,
     Source,
+    State,
     StorageType,
 )
 
-from prusa.link.const import SD_STORAGE_NAME  # type:ignore
+from prusa.link.const import (  # type:ignore
+    PRINTING_STATES,
+    SD_STORAGE_NAME,
+)
 from prusa.link.printer_adapter import prusa_link as module  # type:ignore
 from prusa.link.printer_adapter.prusa_link import PrusaLink  # type:ignore
 
@@ -86,3 +91,26 @@ def test_printer_type_matches_with_mmu(configured, code):
     assert upgraded.state == CondState.OK
     prusa_link.printer_polling.schedule_printer_type_invalidation\
         .assert_not_called()
+
+
+@pytest.mark.parametrize(("state", "power_panic", "level"), [
+    (State.PRINTING, False, logging.WARNING),
+    (State.PAUSED, False, logging.WARNING),
+    (State.PRINTING, True, logging.INFO),
+    (State.FINISHED, False, logging.INFO),
+    (State.IDLE, False, logging.INFO),
+])
+def test_printer_reconnected_is_logged(caplog, state, power_panic, level):
+    """A printer reset is in the log, a warning if it stops a print"""
+    prusa_link = MagicMock()
+    prusa_link.state_manager.get_state.return_value = state
+    prusa_link.state_manager.in_power_panic = power_panic
+    with caplog.at_level(logging.INFO, logger=module.__name__):
+        PrusaLink.printer_reconnected(prusa_link)
+    records = [record for record in caplog.records
+               if record.name == module.__name__]
+    assert [record.levelno for record in records] == [level]
+    assert "reset or reconnected" in records[0].getMessage()
+    prusa_link.serial_queue.printer_reconnected.assert_called_once_with(
+        state in PRINTING_STATES,
+        power_panic)
