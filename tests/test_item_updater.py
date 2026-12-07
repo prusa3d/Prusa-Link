@@ -1,6 +1,7 @@
 """Test of the InfoUpdater component"""
 
 # pylint:disable=redefined-outer-name too-many-locals too-many-statements
+# pylint:disable=protected-access
 
 import logging
 import math
@@ -11,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from prusa.link.printer_adapter.structures.item_updater import (  # type:ignore
+    GatherInterrupted,
     ItemUpdater,
     WatchedGroup,
     WatchedItem,
@@ -612,3 +614,26 @@ def test_priority_queue():
     queue.put((1, item_2))
     queue.get()
     queue.get()
+
+
+def test_gather_interrupted(caplog):
+    """An interrupted gather is retried later, without an error"""
+    updater = ItemUpdater()
+    item_errored = Mock()
+    item = WatchedItem("item",
+                       gather_function=Mock(
+                           side_effect=GatherInterrupted("thrown out")),
+                       on_fail_interval=5)
+    item.error_refreshing_signal.connect(item_errored)
+    item.val_err_timeout_signal.connect(item_errored)
+    updater.add_item(item, start_tracking=False)
+
+    with caplog.at_level(logging.DEBUG):
+        updater._gather(item)
+
+    item_errored.assert_not_called()
+    assert not item.valid
+    assert item.invalidate_at != math.inf
+    assert not [record for record in caplog.records
+                if record.levelno >= logging.WARNING]
+    assert "thrown out" in caplog.text

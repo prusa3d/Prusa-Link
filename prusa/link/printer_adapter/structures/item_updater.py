@@ -21,6 +21,13 @@ class SideEffectOnly(Exception):
     have otherwise ensured that the value would be received eventually"""
 
 
+class GatherInterrupted(Exception):
+    """An exception to raise in a gatherer which did not get its value for
+    an expected reason, for example the serial queue threw its request out
+    after a printer reset. No error is reported, the gather is rescheduled
+    the same way as after a failure"""
+
+
 class Watchable:
     """Encapsulates the common stuff between watched values and groups"""
 
@@ -437,6 +444,11 @@ class ItemUpdater:
             if not item.valid:
                 # Counting on set_item cancelling the re-schedule
                 self._gather_error_reschedule(item)
+
+        except GatherInterrupted as exception:
+            log.debug("Gather of %s got interrupted: %s", item.name,
+                      exception)
+            self._gather_error_reschedule(item)
 
         except Exception:
             with item.lock:

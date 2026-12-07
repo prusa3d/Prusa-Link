@@ -49,6 +49,10 @@ class Instruction:
         self.sent_at: Optional[float] = None
         self.time_to_confirm: Optional[float] = None
 
+        # Set when the serial queue threw the instruction out by force
+        # confirming it, the printer has not answered it
+        self.flushed = False
+
     def __str__(self):
         return f"Instruction '{self.message.strip()}'"
 
@@ -60,8 +64,9 @@ class Instruction:
         Return False, if getting confirmed but not wanting to
         (not used in the base implementation anymore)
         """
-        assert force is not None
         assert self.sent_at is not None
+        if force and not self.confirmed_event.is_set():
+            self.flushed = True
         self.time_to_confirm = time() - self.sent_at
         self.confirmed_event.set()
         return True
@@ -180,4 +185,4 @@ class MandatoryMatchableInstruction(MatchableInstruction):
                 "Instruction %s did not capture its expected output, "
                 "so it REFUSES to be confirmed!", self.message)
             return False
-        return super().confirm()
+        return super().confirm(force=force)
