@@ -1,0 +1,41 @@
+"""Tests for the boot script handling of the Raspberry Pi image builder"""
+
+import os
+import stat
+from os.path import join
+from unittest.mock import patch
+
+import pytest
+
+from image_builder import image_builder  # type:ignore
+
+START_SCRIPTS = ("prusalink-start-script.sh", "manager-start-script.sh")
+
+
+def read_data_file(name):
+    """Returns the content of a file the image builder puts into the image"""
+    with open(join(image_builder.BUILDER_DATA_PATH, name),
+              encoding="utf-8") as file:
+        return file.read()
+
+
+def test_install_boot_script(tmp_path):
+    """The boot script is copied into the image, executable and owned by
+    root"""
+    with patch("image_builder.image_builder.os.chown") as chown:
+        image_builder.install_boot_script(str(tmp_path))
+
+    path = tmp_path / image_builder.BOOT_SCRIPT_PATH
+    assert path.read_text(encoding="utf-8") == read_data_file(
+        "prusalink-boot")
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o755
+    chown.assert_called_once_with(str(path), 0, 0)
+
+
+@pytest.mark.parametrize("script", START_SCRIPTS)
+def test_start_script_runs_root_owned_boot_script(script):
+    """rc.local runs the boot script installed into the image, not the one
+    in the user's home, which the user can change"""
+    content = read_data_file(script)
+    assert f"\n/{image_builder.BOOT_SCRIPT_PATH}\n" in content
+    assert ".local/bin/prusalink-boot" not in content

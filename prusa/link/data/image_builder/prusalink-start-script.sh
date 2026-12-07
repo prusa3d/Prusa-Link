@@ -25,7 +25,7 @@ username=$(id -nu 1000)
 set_up_port "/dev/ttyAMA0"
 message "/dev/ttyAMA0" "Starting PrusaLink";
 
-/home/$username/.local/bin/prusalink-boot
+/usr/local/sbin/prusalink-boot
 rm -f /home/$username/prusalink.pid
 export PYTHONOPTIMIZE=2
 su $username -c "/home/$username/.local/bin/prusalink -i start"
