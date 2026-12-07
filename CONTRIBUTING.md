@@ -45,7 +45,7 @@ with the virtual environment active (`source .venv/bin/activate`):
 
 ```sh
 pip install -r requirements.txt -r requirements-multi.txt
-pip install pylint~=2.17.7 'ruff~=0.16.10' pytest pytest-doctestplus \
+pip install pylint~=3.3.9 'ruff~=0.16.10' pytest pytest-doctestplus \
     pytest-mypy pytest-cov mock
 ```
 
