@@ -8,6 +8,8 @@ from threading import Event
 from time import time
 from typing import List, Optional
 
+import unidecode
+
 log = logging.getLogger(__name__)
 
 
@@ -19,7 +21,11 @@ class Instruction:
                  data: Optional[bytes] = None,
                  number: Optional[int] = None,
                  ):
-        if message.count("\n") != 0:
+        # Only ASCII can be sent, the same way as from a printed file.
+        # Anything else would stop the sender thread
+        message = unidecode.unidecode(message)
+        # The firmware ends a line also at a carriage return
+        if "\n" in message or "\r" in message:
             raise RuntimeError("Instructions cannot contain newlines.")
 
         # Some messages need to be sent with numbered lines and with checksums
