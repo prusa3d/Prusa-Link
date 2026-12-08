@@ -93,17 +93,22 @@ def test_printer_type_matches_with_mmu(configured, code):
         .assert_not_called()
 
 
-@pytest.mark.parametrize(("state", "power_panic", "level"), [
-    (State.PRINTING, False, logging.WARNING),
-    (State.PAUSED, False, logging.WARNING),
-    (State.PRINTING, True, logging.INFO),
-    (State.FINISHED, False, logging.INFO),
-    (State.IDLE, False, logging.INFO),
+@pytest.mark.parametrize(("state", "printing_state", "power_panic", "level"), [
+    (State.PRINTING, State.PRINTING, False, logging.WARNING),
+    (State.PAUSED, State.PAUSED, False, logging.WARNING),
+    (State.ATTENTION, State.PRINTING, False, logging.WARNING),
+    (State.ERROR, State.PAUSED, False, logging.WARNING),
+    (State.PRINTING, State.PRINTING, True, logging.INFO),
+    (State.FINISHED, State.FINISHED, False, logging.INFO),
+    (State.IDLE, None, False, logging.INFO),
 ])
-def test_printer_reconnected_is_logged(caplog, state, power_panic, level):
-    """A printer reset is in the log, a warning if it stops a print"""
+def test_printer_reconnected_is_logged(caplog, state, printing_state,
+                                       power_panic, level):
+    """A printer reset is in the log, a warning if it stops a print, also
+    one in an attention or error state"""
     prusa_link = MagicMock()
     prusa_link.state_manager.get_state.return_value = state
+    prusa_link.model.state_manager.printing_state = printing_state
     prusa_link.state_manager.in_power_panic = power_panic
     with caplog.at_level(logging.INFO, logger=module.__name__):
         PrusaLink.printer_reconnected(prusa_link)
