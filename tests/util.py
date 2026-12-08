@@ -138,13 +138,15 @@ def run_sender(serial_queue) -> None:
                 serial_queue._send()
 
 
-def printer_resets_while_waiting(serial_line, waiting_module, *output):
+def printer_resets_while_waiting(serial_line, waiting_module, *output,
+                                 after_reset=None):
     """
     Patches wait_for_instruction of the given module. While the caller waits
     for the first time, the sender thread sends the instruction, the printer
     prints the given part of its output and reboots before it answers. The
     serial queue recovers from the reset the way its reconnection thread
-    does. Then the real waiting goes on.
+    does, after_reset() does the rest of the reset handling the test needs.
+    Then the real waiting goes on.
     """
     real_wait = waiting_module.wait_for_instruction
     reset_done = []
@@ -159,6 +161,8 @@ def printer_resets_while_waiting(serial_line, waiting_module, *output):
             # pylint: disable=protected-access
             serial_line.queue._printer_reconnected(was_printing=False,
                                                    was_power_panic=False)
+            if after_reset is not None:
+                after_reset()
         # Fail instead of waiting forever, nothing else can confirm it
         assert instruction.is_confirmed(), \
             f"{instruction} is still waiting after the printer reset"

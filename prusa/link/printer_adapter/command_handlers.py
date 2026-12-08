@@ -162,7 +162,15 @@ class TryUntilState(Command):
         # Stop expecting the change also when the gcode fails, the next
         # state change would be attributed to this command otherwise
         try:
-            self.do_instruction(gcode)
+            try:
+                self.do_instruction(gcode)
+            except CommandFailed:
+                if self.quit_evt.is_set():
+                    raise
+                # The printer reset before answering, the reset itself
+                # can bring us to the desired state (a stopped print)
+                log.debug("The printer did not finish %s, waiting for one "
+                          "of %s states anyway", gcode, state_names)
 
             # Wait max n seconds for the desired state
             wait_until = time() + STATE_CHANGE_TIMEOUT
@@ -278,8 +286,14 @@ class StartPrint(Command):
         self.state_manager.expect_change(
             StateChange(to_states={State.PRINTING: self.source},
                         command_id=self.command_id))
+        # Stop expecting the change also when the start fails
+        try:
+            self._start(Path(self.path_string))
+        finally:
+            self.state_manager.stop_expecting_change()
 
-        path = Path(self.path_string)
+    def _start(self, path: Path) -> None:
+        """Starts the print of the file at the path"""
         parts = path.parts
 
         if file_is_on_sd(parts):
@@ -304,7 +318,6 @@ class StartPrint(Command):
                                path_incomplete=False,
                                prepend_sd_storage=False)
         self.state_manager.printing()
-        self.state_manager.stop_expecting_change()
 
     def _start_file_print(self, path):
         """
@@ -364,7 +377,8 @@ class ExecuteGcode(Command):
         # Only ASCII can be sent to the printer, the same way as when
         # printing a file
         line_list = []
-        for line in self.gcode.split("\n"):
+        # Every kind of line end, the firmware ends a line at "\r" too
+        for line in self.gcode.splitlines():
             gcode = get_gcode(line)
             if gcode:
                 line_list.append(gcode)
@@ -385,7 +399,7 @@ class ExecuteGcode(Command):
                 if match:
                     if match.group("unknown") is not None:
                         raise CommandFailed(
-                            f"Unknown command '{self.gcode}')")
+                            f"Unknown command '{self.gcode}'")
                     if match.group("cold") is not None:
                         raise CommandFailed("Cold extrusion prevented")
         finally:
