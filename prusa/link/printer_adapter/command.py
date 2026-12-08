@@ -85,11 +85,17 @@ class Command:
         return instruction
 
     def wait_for_instruction(self, instruction):
-        """Waits for instruction until it gets confirmed or we quit"""
+        """Waits for instruction until it gets confirmed or we quit.
+        Fails also when the serial queue threw the instruction out (after
+        a printer reset), the printer did not finish it then"""
         self.wait_while_running(instruction)
 
         if not instruction.is_confirmed():
             raise CommandFailed("Command interrupted")
+        if instruction.flushed:
+            raise CommandFailed(
+                f"The printer did not finish {instruction.message}, "
+                f"it has reset or reconnected")
 
     def run_command(self) -> Dict[str, Any]:
         """Encapsulates the run command, provides default data for
