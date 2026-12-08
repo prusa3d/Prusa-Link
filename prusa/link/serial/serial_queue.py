@@ -22,6 +22,7 @@ from ..const import (
     QUIT_INTERVAL,
     RX_SIZE,
     SERIAL_QUEUE_MONITOR_INTERVAL,
+    SERIAL_QUEUE_STOPPED_PRINT_TIMEOUT,
     SERIAL_QUEUE_TIMEOUT,
 )
 from ..interesting_logger import InterestingLogRotator
@@ -33,6 +34,7 @@ from ..printer_adapter.structures.regular_expressions import (
     HEATING_HOTEND_REGEX,
     HEATING_REGEX,
     M110_REGEX,
+    M113_REGEX,
     RESEND_REGEX,
 )
 from ..printer_adapter.updatable import Thread
@@ -95,7 +97,7 @@ class SerialQueue(metaclass=MCSingleton):
 
         # A list which will contain all messages needed to recover
         self.recovery_list: List[Instruction] = []
-        self.rx_yeet_slot = None
+        self.rx_yeet_slot: Optional[Instruction] = None
 
         # For stopping fast (power panic)
         self.closed = False
@@ -111,6 +113,10 @@ class SerialQueue(metaclass=MCSingleton):
 
         # Allows to temporarily block sending to the serial queue
         self._block_sending = False
+
+        # The number of the last print instruction sent before a print stop.
+        # The print instructions up to this one must not be sent again
+        self._stopped_print_number = 0
 
         self.serial_parser.add_handler(CONFIRMATION_REGEX,
                                        self._confirmation_handler,
@@ -282,6 +288,7 @@ class SerialQueue(metaclass=MCSingleton):
         if m110_match:
             self.worked_around_m110 = False
             self.send_history.clear()
+            self._stopped_print_number = 0
             log.debug("The message number is getting reset")
             number = m110_match.group("cmd_number")
             if number is not None:
@@ -311,6 +318,7 @@ class SerialQueue(metaclass=MCSingleton):
         Only for power panic recovery"""
         with self.write_lock:
             self.message_number = number
+            self._stopped_print_number = 0
 
     def replenish_history(self, messages: List[str]):
         """Expects that the message number is set to the current instruction
@@ -382,7 +390,11 @@ class SerialQueue(metaclass=MCSingleton):
         number = int(match.group("cmd_number"))
         log.info("Resend of %s requested. Current is %s", number,
                  self.message_number)
-        if self.message_number >= number:
+        if number <= self._stopped_print_number:
+            # The printer did not take the line, its ok follows
+            log.info("Not sending the line %s again, the print got stopped",
+                     number)
+        elif self.message_number >= number:
             if (self.current_instruction is None
                     or not self.current_instruction.to_checksum):
                 log.warning("Re-send requested for a non-numbered message")
@@ -410,6 +422,9 @@ class SerialQueue(metaclass=MCSingleton):
 
                 self.recovery_list.clear()
                 for instruction_from_history in history[:count]:
+                    # A print stop could have come since the resend request
+                    if self._is_from_stopped_print(instruction_from_history):
+                        continue
                     instruction = Instruction(
                         instruction_from_history.message,
                         to_checksum=True,
@@ -421,21 +436,16 @@ class SerialQueue(metaclass=MCSingleton):
         """
         Printer confirmed an instruction. Tears down the instruction
         and prepares the module for processing of a new one
-        """
-        if self.current_instruction is None or \
-                not self.current_instruction.is_sent():
-            log.error("Unexpected message confirmation. Ignoring")
-        elif self.current_instruction.confirm(force=force):
-            if not force:
-                # If a message was successfully confirmed, the rpi port
-                # had to be ok imo
-                RPI_ENABLED.state = CondState.OK
-            self.instruction_confirmed_signal.send(self)
-            with self.write_lock:
-                instruction = self.current_instruction
 
-                # If the instruction did not refuse to be confirmed
-                # Yes, that needs to happen
+        The instruction is confirmed and taken out under the write lock, so
+        flushing of the queues or the sender cannot get in between
+        """
+        confirmed = refused = None
+        with self.write_lock:
+            instruction = self.current_instruction
+            if instruction is None or not instruction.is_sent():
+                log.error("Unexpected message confirmation. Ignoring")
+            elif instruction.confirm(force=force):
                 log.debug("%s confirmed", instruction)
 
                 self._teardown_output_capture()
@@ -446,30 +456,58 @@ class SerialQueue(metaclass=MCSingleton):
                         instruction.time_to_confirm)
 
                 self.current_instruction = None
-        else:
+                confirmed = instruction
+            else:
+                refused = instruction
+
+        if confirmed is not None:
+            if not force:
+                # If a message was successfully confirmed, the rpi port
+                # had to be ok imo
+                RPI_ENABLED.state = CondState.OK
+            self.instruction_confirmed_signal.send(self)
+        elif refused is not None:
             InterestingLogRotator.trigger("instruction refusing confirmation.")
             log.debug(
                 "%s refused confirmation. Hopefully it has a reason "
-                "for that", self.current_instruction)
+                "for that", refused)
 
         self._try_writing()
 
-    def _rx_got_yeeted(self):
+    def _rx_got_yeeted(self, expected=None) -> bool:
         """
         Something caused the RX buffer to get thrown out, let's re-send
         everything supposed to be in it.
+
+        :param expected: The instruction we think got lost. If the printer
+        answered it in the meantime, there is nothing to do.
+        :return: Whether the current instruction got sent again or thrown out
         """
         log.debug("Think that RX Buffer got yeeted, sending instruction again")
         # Let's bypass the check and write if we can.
-        if self.current_instruction is not None:
+        with self.write_lock:
             instruction = self.current_instruction
-            # These two types have to be recovered in their own ways
-            with self.write_lock:
-                self.rx_yeet_slot = instruction
-                self._teardown_output_capture()
-                instruction.reset()
-                self.current_instruction = None
+            if instruction is None:
+                return False
+            if expected is not None and instruction is not expected:
+                log.debug("%s got answered in the meantime", expected)
+                return False
+            if self._is_from_stopped_print(instruction):
+                log.debug("Not sending %s again, the print got stopped",
+                          instruction)
+                self._throw_out_current_instruction()
+                self._try_writing()
+                return True
+            self.rx_yeet_slot = instruction
+            self._teardown_output_capture()
+            instruction.reset()
+            self.current_instruction = None
+            try:
                 self._send()
+            except (SerialException, OSError):
+                log.info("Sending an instruction again has failed, "
+                         "expecting serial reader to fix the problem.")
+            return True
 
     def reset_message_number(self):
         """
@@ -491,6 +529,12 @@ class SerialQueue(metaclass=MCSingleton):
         those. We don't need to confirm them, they shouldn't be waited on.
         The only component able to wait on them is file printer and that
         should be stopping when this is called.
+
+        The instruction the printer already got stays and waits for its
+        answer, even a print one: the printer answers every line it got, an
+        answer to a thrown out instruction would confirm the next one.
+        The print instructions sent until now are never sent again, not even
+        when the printer asks for that.
         """
         with self.write_lock:
             InterestingLogRotator.trigger("flushing of the serial queue.")
@@ -500,7 +544,12 @@ class SerialQueue(metaclass=MCSingleton):
                     new_queue.append(instruction)
             self.priority_queue = new_queue
             self.recovery_list.clear()
-            self._throw_out_current_instruction()
+            self._stopped_print_number = self.message_number
+
+    def _is_from_stopped_print(self, instruction):
+        """Is the instruction a print one sent before a print stop?"""
+        return instruction.to_checksum and instruction.number is not None \
+            and instruction.number <= self._stopped_print_number
 
     def _flush_queues(self):
         """
@@ -596,10 +645,16 @@ class MonitoredSerialQueue(SerialQueue):
 
         self.stuck_counter = 0
 
+        # The firmware says busy every two seconds while working on a gcode
+        # (host keepalive), unless the keepalive is off (farm mode, M113 S0).
+        # Set when we have seen it since the printer (re)connected and no
+        # M113 was sent since
+        self.keepalive_seen = False
+
         self.serial_parser.add_handler(
-            BUSY_REGEX, lambda sender, match: self._renew_timeout())
+            BUSY_REGEX, lambda sender, match: self._keepalive())
         self.serial_parser.add_handler(
-            ATTENTION_REGEX, lambda sender, match: self._renew_timeout())
+            ATTENTION_REGEX, lambda sender, match: self._keepalive())
         self.serial_parser.add_handler(
             HEATING_REGEX, lambda sender, match: self._renew_timeout())
         self.serial_parser.add_handler(
@@ -635,19 +690,52 @@ class MonitoredSerialQueue(SerialQueue):
         Called periodically. If the confirmation wait times out, calls
         the appropriate handler
         """
-        if self.get_current_delay() > SERIAL_QUEUE_TIMEOUT and SERIAL:
+        instruction = self.current_instruction
+        timeout = self._confirmation_timeout(instruction)
+        if self.get_current_delay() > timeout and SERIAL:
             # The printer did not respond in time, lets assume it forgot
             # what it was supposed to do
             log.info("Timed out waiting for confirmation of %s after %ssec.",
-                     self.current_instruction, SERIAL_QUEUE_TIMEOUT)
+                     instruction, timeout)
             log.debug("Assuming the printer yeeted our RX buffer")
+            if instruction is not None and \
+                    not self._rx_got_yeeted(expected=instruction):
+                return
             self.stuck_counter += 1
             if self.stuck_counter > 2:
                 log.warning("Closing the serial, because it's stuck")
                 self.serial_adapter.close()
             InterestingLogRotator.trigger("a stuck instruction")
-            self._rx_got_yeeted()
             self._renew_timeout(unstuck=False)
+
+    def _confirmation_timeout(self, instruction):
+        """How long the printer can stay silent, before we assume it lost
+        the instruction. A line of a stopped print gets a short time, so
+        a lost one does not hold the stop for long, but only with the
+        keepalive on: the printer working on the line says busy every two
+        seconds then. Without it, the line could still be running and its
+        late ok would confirm the next instruction."""
+        if instruction is not None and self.keepalive_seen \
+                and self._is_from_stopped_print(instruction):
+            return SERIAL_QUEUE_STOPPED_PRINT_TIMEOUT
+        return SERIAL_QUEUE_TIMEOUT
+
+    def _keepalive(self):
+        """The printer says it is busy, it is alive and the keepalive is on"""
+        self.keepalive_seen = True
+        self._renew_timeout()
+
+    def _send(self):
+        """M113 can change or turn off the keepalive, it has to be seen
+        again before we rely on it"""
+        super()._send()
+        if M113_REGEX.match(self.current_instruction.message):
+            self.keepalive_seen = False
+
+    def _flush_queues(self):
+        """The printer reconnected, maybe in a different mode"""
+        super()._flush_queues()
+        self.keepalive_seen = False
 
     def stop(self):
         """

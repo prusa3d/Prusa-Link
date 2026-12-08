@@ -1,9 +1,14 @@
 """Tests of the serial queue, without any threads or ports"""
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
 from prusa.connect.printer.conditions import CondState
 
+from prusa.link.const import SERIAL_QUEUE_STOPPED_PRINT_TIMEOUT  # type:ignore
+from prusa.link.printer_adapter.structures.regular_expressions import (  # type:ignore  # noqa: E501
+    M27_OUTPUT_REGEX,
+)
 from prusa.link.serial import serial_queue as module  # type:ignore
 from prusa.link.serial.instruction import (  # type:ignore
     Instruction,
@@ -15,6 +20,8 @@ from prusa.link.serial.serial_queue import (  # type:ignore
     MonitoredSerialQueue,
     SerialQueue,
 )
+
+from .util import run_sender
 
 # pylint: disable=redefined-outer-name,protected-access
 
@@ -403,25 +410,27 @@ def test_flush_print_queue(queue, global_conditions):
     global_conditions.logs.trigger.assert_called_once()
 
 
-def test_flush_print_queue_confirms_the_current_one(queue):
-    """The running instruction is dropped too"""
+def test_flush_print_queue_keeps_the_current_one(queue):
+    """The print instruction the printer got waits for its answer"""
     instruction = Instruction("G1", to_checksum=True)
     queue.enqueue_one(instruction)
     queue._send()
     queue.flush_print_queue()
-    assert queue.current_instruction is None
+    assert queue.current_instruction is instruction
+    assert not instruction.is_confirmed()
+    queue._confirmed()
     assert instruction.is_confirmed()
-    assert instruction.flushed
+    assert not instruction.flushed
 
 
-def test_flush_print_queue_throws_out_a_poll(queue):
-    """A poll in flight during a print stop is thrown out unanswered"""
+def test_flush_print_queue_keeps_a_poll(queue):
+    """A poll in flight during a print stop keeps waiting for its answer"""
     instruction = MandatoryMatchableInstruction("M27 P")
     queue.enqueue_one(instruction, to_front=True)
     queue._send()
     queue.flush_print_queue()
-    assert instruction.is_confirmed()
-    assert instruction.flushed
+    assert queue.current_instruction is instruction
+    assert not instruction.is_confirmed()
 
 
 def test_flush_queues(queue):
@@ -564,3 +573,307 @@ def test_monitored_stop(monitored):
     monitored.is_planner_fed.save.assert_called_once_with()
     monitored.wait_stopped()
     monitored.monitoring_thread.join.assert_called_once_with()
+
+
+# --- with a printer on the line ---
+
+def print_lines(queue, printer, count):
+    """Sends count print moves, the printer answers all but the last one,
+    that one is still in its buffer"""
+    for i in range(1, count + 1):
+        queue.enqueue_one(Instruction(f"G1 X{i}", to_checksum=True),
+                          to_front=True)
+    for _ in range(count - 1):
+        run_sender(queue)
+        printer.answer()
+    run_sender(queue)
+
+
+def stop_print(queue):
+    """What the file printer does at the end of a stopped print: enqueues
+    M77 to stop the print timer, flushes the print instructions and
+    enqueues M603. Returns the M77 and the M603"""
+    timer = Instruction("M77")
+    queue.enqueue_one(timer, to_front=True)
+    queue.flush_print_queue()
+    stop = Instruction("M603")
+    queue.enqueue_one(stop, to_front=True)
+    return timer, stop
+
+
+def finish_stop(queue, printer, timer, stop):
+    """The printer answers M77 and M603, each one confirms its own"""
+    run_sender(queue)
+    assert printer.gcodes == ["M77"]
+    assert printer.answer() == "M77"
+    assert timer.is_confirmed()
+    assert not stop.is_confirmed()
+    run_sender(queue)
+    assert printer.answer() == "M603"
+    assert stop.is_confirmed()
+    assert queue.current_instruction is None
+
+
+def test_print_stop_keeps_the_answers_in_step(serial_line, caplog):
+    """The printer answers the print move it got before the stop. That ok
+    does not confirm the instructions enqueued by the stop, those wait for
+    their own"""
+    queue, printer = serial_line.queue, serial_line.printer
+    print_lines(queue, printer, 3)
+    assert printer.gcodes == ["G1 X3"]
+
+    timer, stop = stop_print(queue)
+    run_sender(queue)
+    assert printer.gcodes == ["G1 X3"]
+    assert printer.answer() == "G1 X3"
+    assert not timer.is_confirmed()
+
+    finish_stop(queue, printer, timer, stop)
+    assert "Unexpected message confirmation" not in caplog.text
+
+
+def test_poll_in_flight_during_print_stop_gets_its_answer(serial_line):
+    """Only the print instructions are flushed when a print stops, a poll
+    the printer already got gets its own answer"""
+    queue, printer = serial_line.queue, serial_line.printer
+    poll = MandatoryMatchableInstruction(
+        "M27 P", capture_matching=M27_OUTPUT_REGEX)
+    queue.enqueue_one(poll, to_front=True)
+    run_sender(queue)
+
+    timer, _ = stop_print(queue)
+    assert printer.answer("Not SD printing") == "M27 P"
+    run_sender(queue)
+
+    assert poll.is_confirmed()
+    assert not poll.flushed
+    assert poll.match().group("no_print")
+    assert queue.current_instruction is timer
+
+
+def test_damaged_line_at_print_stop_is_not_sent_again(serial_line, caplog):
+    """The print move in flight during the stop came damaged, the printer
+    asks for it again. No print move is sent after the stop"""
+    queue, printer = serial_line.queue, serial_line.printer
+    print_lines(queue, printer, 3)
+    timer, stop = stop_print(queue)
+    run_sender(queue)
+
+    assert printer.reject() == "G1 X3"
+    finish_stop(queue, printer, timer, stop)
+    assert printer.received == ["G1 X1", "G1 X2", "G1 X3", "M77", "M603"]
+    assert "Unexpected message confirmation" not in caplog.text
+
+
+def silent_for(queue, seconds):
+    """The printer has said nothing for the given time"""
+    queue.last_event_on = module.time() - seconds
+
+
+BUSY = "echo:busy: processing"
+
+
+def test_lost_line_at_print_stop_is_not_sent_again(serial_line):
+    """The printer lost the print move in flight during the stop, it stays
+    silent. It said busy before (the keepalive is on), so the stop waits
+    only a short time for the answer. The move is not sent again"""
+    queue, printer = serial_line.queue, serial_line.printer
+    printer.say(BUSY)
+    print_lines(queue, printer, 3)
+    timer, stop = stop_print(queue)
+    run_sender(queue)
+
+    assert printer.lose() == "G1 X3"
+    silent_for(queue, SERIAL_QUEUE_STOPPED_PRINT_TIMEOUT + 1)
+    queue.check_status()
+    finish_stop(queue, printer, timer, stop)
+    assert printer.received == ["G1 X1", "G1 X2", "G1 X3", "M77", "M603"]
+
+
+def test_stopped_print_line_being_worked_on_waits(serial_line):
+    """The printer works on the print move in flight during the stop and
+    says busy, as the firmware does every two seconds. The move waits for
+    its answer, the stop goes on after it"""
+    queue, printer = serial_line.queue, serial_line.printer
+    printer.say(BUSY)
+    print_lines(queue, printer, 3)
+    timer, stop = stop_print(queue)
+    run_sender(queue)
+
+    silent_for(queue, SERIAL_QUEUE_STOPPED_PRINT_TIMEOUT + 1)
+    printer.say(BUSY)
+    queue.check_status()
+    assert printer.gcodes == ["G1 X3"]
+    assert printer.answer() == "G1 X3"
+    finish_stop(queue, printer, timer, stop)
+
+
+def test_running_print_line_gets_the_long_timeout(serial_line):
+    """A line of a running print is not given up after the short time,
+    the printer can work on it longer"""
+    queue, printer = serial_line.queue, serial_line.printer
+    print_lines(queue, printer, 3)
+
+    silent_for(queue, SERIAL_QUEUE_STOPPED_PRINT_TIMEOUT + 1)
+    queue.check_status()
+    assert printer.received == ["G1 X1", "G1 X2", "G1 X3"]
+    assert queue.current_instruction.message == "G1 X3"
+
+    silent_for(queue, module.SERIAL_QUEUE_TIMEOUT + 1)
+    queue.check_status()
+    assert printer.received == ["G1 X1", "G1 X2", "G1 X3", "G1 X3"]
+
+
+def test_next_print_lines_are_sent_again_on_request(serial_line):
+    """The print after a stopped one numbers its lines from the start
+    again, the printer gets those lines again when it asks for them"""
+    queue, printer = serial_line.queue, serial_line.printer
+    print_lines(queue, printer, 3)
+    timer, stop = stop_print(queue)
+    assert printer.answer() == "G1 X3"
+    finish_stop(queue, printer, timer, stop)
+
+    queue.reset_message_number()
+    run_sender(queue)  # M400 before M110
+    printer.answer()
+    run_sender(queue)
+    assert printer.answer() == "M110 N0"
+    print_lines(queue, printer, 3)
+    assert printer.reject() == "G1 X3"
+    run_sender(queue)
+    assert printer.gcodes == ["G1 X3"]
+
+
+def test_confirmation_racing_with_a_timeout(serial_line, caplog):
+    """The printer answers just after the monitoring thread found the wait
+    for the answer too long. While the serial reader thread confirms the
+    instruction, the monitoring thread goes on to send it again, believing
+    the printer lost it. The confirmed instruction is not sent again"""
+    queue, printer = serial_line.queue, serial_line.printer
+    homing = Instruction("G28")
+    queue.enqueue_one(homing)
+    run_sender(queue)
+    timed_out = []
+
+    def monitoring_thread_runs(_):
+        """The scheduler switches to the monitoring thread while the reader
+        thread handles the confirmation"""
+        if not timed_out:
+            timed_out.append(True)
+            queue._rx_got_yeeted()
+
+    queue.instruction_confirmed_signal.connect(monitoring_thread_runs)
+    assert printer.answer() == "G28"
+    run_sender(queue)
+
+    assert homing.is_confirmed()
+    assert timed_out
+    assert not printer.gcodes
+    assert queue.current_instruction is None
+    assert "Unexpected message confirmation" not in caplog.text
+
+
+def stopped_line_needs_the_long_timeout(queue, printer):
+    """A print gets stopped with its last move in flight. The printer stays
+    silent, but it still could be working on the move: the move is given
+    the long time before it is given up"""
+    print_lines(queue, printer, 3)
+    timer, stop = stop_print(queue)
+    run_sender(queue)
+
+    silent_for(queue, SERIAL_QUEUE_STOPPED_PRINT_TIMEOUT + 1)
+    queue.check_status()
+    assert queue.current_instruction.message == "G1 X3"
+    assert printer.answer() == "G1 X3"  # the late answer still comes
+    finish_stop(queue, printer, timer, stop)
+
+
+def test_stopped_line_without_keepalive(serial_line):
+    """The printer never said busy, its keepalive may be off (farm mode)"""
+    stopped_line_needs_the_long_timeout(serial_line.queue,
+                                        serial_line.printer)
+
+
+def test_stopped_line_after_m113(serial_line):
+    """M113 can turn the keepalive off, it has to be seen again"""
+    queue, printer = serial_line.queue, serial_line.printer
+    printer.say(BUSY)
+    queue.enqueue_one(Instruction("M113 S0"))
+    run_sender(queue)
+    assert printer.answer() == "M113 S0"
+    stopped_line_needs_the_long_timeout(queue, printer)
+
+
+def test_stopped_line_after_reconnection(serial_line):
+    """The reconnected printer has to show its keepalive again"""
+    queue, printer = serial_line.queue, serial_line.printer
+    printer.say(BUSY)
+    printer.reset()
+    queue._printer_reconnected(was_printing=False, was_power_panic=False)
+    stopped_line_needs_the_long_timeout(queue, printer)
+
+
+def test_timeout_after_the_answer_does_not_resend(serial_line, caplog):
+    """The monitoring thread decides the stopped print move got lost.
+    Before it gets to throw it out, the printer answers it and the sender
+    thread sends M77. M77 is not touched, the printer runs it only once"""
+    queue, printer = serial_line.queue, serial_line.printer
+    printer.say(BUSY)
+    print_lines(queue, printer, 3)
+    timer, stop = stop_print(queue)
+    run_sender(queue)
+    timed_out = queue.current_instruction
+
+    assert printer.answer() == "G1 X3"
+    run_sender(queue)
+    assert not queue._rx_got_yeeted(expected=timed_out)
+    finish_stop(queue, printer, timer, stop)
+    assert printer.received == ["G1 X1", "G1 X2", "G1 X3", "M77", "M603"]
+    assert "Unexpected message confirmation" not in caplog.text
+
+
+def test_resend_racing_with_print_stop(serial_line):
+    """The printer asks for the print move in flight again at the moment
+    the print gets stopped. Between the reader thread deciding to send it
+    again and doing so, the file printer thread stops the print. The move
+    is not sent again"""
+    queue, printer = serial_line.queue, serial_line.printer
+    print_lines(queue, printer, 3)
+    real_resend = queue._resend
+    stopped = []
+
+    def file_printer_thread_runs(count):
+        stopped.append(stop_print(queue))
+        real_resend(count)
+
+    with patch.object(queue, "_resend", side_effect=file_printer_thread_runs):
+        assert printer.reject() == "G1 X3"
+    finish_stop(queue, printer, *stopped[0])
+    assert printer.received == ["G1 X1", "G1 X2", "G1 X3", "M77", "M603"]
+
+
+def test_failing_write_of_a_timed_out_instruction(serial_line, caplog):
+    """The serial line fails while sending a timed out instruction again,
+    the monitoring thread survives it and leaves the rest to the reader"""
+    queue, printer = serial_line.queue, serial_line.printer
+    queue.enqueue_one(Instruction("G28"))
+    run_sender(queue)
+    assert printer.lose() == "G28"
+
+    with patch.object(printer, "write", side_effect=OSError("USB gone")), \
+            caplog.at_level(logging.INFO):
+        silent_for(queue, module.SERIAL_QUEUE_TIMEOUT + 1)
+        queue.check_status()
+    assert "Sending an instruction again has failed" in caplog.text
+
+
+def test_non_ascii_instruction(serial_line):
+    """Only ASCII goes to the printer, other text does not stop the sending
+    of the following instructions"""
+    queue, printer = serial_line.queue, serial_line.printer
+    queue.enqueue_one(Instruction("M23 /složka/žluťák.gco"))
+    queue.enqueue_one(Instruction("M24"))
+    run_sender(queue)
+    assert printer.answer() == "M23 /slozka/zlutak.gco"
+    run_sender(queue)
+    assert printer.answer() == "M24"

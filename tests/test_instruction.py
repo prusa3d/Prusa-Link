@@ -16,6 +16,22 @@ def test_newline_refused():
         Instruction("G28\nG29")
 
 
+@pytest.mark.parametrize("message", ["G28\rG29", "M117 a\u2028b"])
+def test_carriage_return_refused(message):
+    """The firmware ends a line at a carriage return too, also one made
+    of a unicode line separator"""
+    with pytest.raises(RuntimeError):
+        Instruction(message)
+
+
+def test_non_ascii_is_converted():
+    """The printer gets only ASCII, like from a printed file"""
+    instruction = Instruction("M117 Příliš žluťoučký")
+    assert instruction.message == "M117 Prilis zlutoucky"
+    instruction.fill_data(1)
+    assert instruction.data == b"M117 Prilis zlutoucky\n"
+
+
 def test_str_and_repr():
     """Human readable representation"""
     instruction = Instruction("G28 ")

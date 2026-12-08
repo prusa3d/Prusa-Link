@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from prusa.connect.printer.const import Event, Source, State
 
+from prusa.link.const import SD_STORAGE_NAME  # type:ignore
 from prusa.link.printer_adapter import (
     command as command_module,  # type:ignore  # noqa: E501
 )
@@ -38,6 +39,11 @@ from prusa.link.printer_adapter.command_handlers import (  # type:ignore
 )
 from prusa.link.printer_adapter.structures.model_classes import (  # type:ignore  # noqa: E501
     JobState,
+)
+
+from .util import (
+    printer_answers_while_waiting,
+    printer_resets_while_waiting,
 )
 
 # pylint: disable=redefined-outer-name,protected-access,unused-argument
@@ -81,7 +87,7 @@ def model(components):
 
 def make_instruction(match=None, confirmed=True):
     """An instruction, which was confirmed (or not)"""
-    instruction = MagicMock()
+    instruction = MagicMock(flushed=False)
     instruction.is_confirmed.return_value = confirmed
     instruction.match.return_value = match
     return instruction
@@ -760,3 +766,83 @@ def test_pp_recovery_file_gone(recovery):
     with pytest.raises(CommandFailed, match="disappeared"):
         recovery.run_command()
     recovery.file_printer.print.assert_not_called()
+
+
+def test_execute_gcode_printer_reset(serial_line, state_manager):
+    """The printer resets before it finishes the user's gcode: the command
+    fails, the gcode did not run. The command does not wait for its state
+    change anymore"""
+    command = ExecuteGcode("G28\nG29")
+    command.serial_queue = serial_line.queue
+    with printer_resets_while_waiting(serial_line, command_module), \
+            pytest.raises(CommandFailed):
+        command.run_command()
+    state_manager.stop_expecting_change.assert_called_once_with()
+
+
+def test_execute_gcode_non_ascii(serial_line):
+    """The printer gets only ASCII, like from a printed file"""
+    command = ExecuteGcode("M117 Příliš žluťoučký kůň ; a comment\n; only")
+    command.serial_queue = serial_line.queue
+    with printer_answers_while_waiting(serial_line, command_module):
+        command.run_command()
+    assert serial_line.printer.received == ["M117 Prilis zlutoucky kun"]
+
+
+def test_stop_print_printer_reset(serial_line, model, state_manager):
+    """The printer resets before it answers M603. The reset stops the print
+    too, so the command succeeds once the printer is idle"""
+    model.state_manager.current_state = State.PRINTING
+    command = StopPrint()
+    command.serial_queue = serial_line.queue
+
+    def reset_makes_it_idle():
+        model.state_manager.current_state = State.IDLE
+
+    with printer_resets_while_waiting(serial_line, command_module,
+                                      after_reset=reset_makes_it_idle):
+        command.run_command()
+    assert serial_line.printer.received == ["M603"]
+    state_manager.stop_expecting_change.assert_called_once_with()
+    state_manager.state_changed_signal.disconnect.assert_called_once()
+
+
+def test_start_sd_print_printer_reset(serial_line, model, state_manager):
+    """The printer resets before it opens the file: the command fails and
+    does not wait for its state change anymore"""
+    model.state_manager.printing_state = None
+    model.state_manager.override_state = None
+    model.sd_card.lfn_to_sfn_paths = {"/model.gcode": "/MODEL~1.GCO"}
+    command = StartPrint(f"/{SD_STORAGE_NAME}/model.gcode")
+    command.serial_queue = serial_line.queue
+    with printer_resets_while_waiting(serial_line, command_module), \
+            pytest.raises(CommandFailed):
+        command.run_command()
+    assert serial_line.printer.received == ["M23 /model~1.gco"]
+    state_manager.printing.assert_not_called()
+    state_manager.stop_expecting_change.assert_called_once_with()
+
+
+def test_execute_gcode_line_ends(serial_line):
+    """Every kind of line end splits the lines, the printer would end
+    a line at a carriage return too"""
+    command = ExecuteGcode("G28\rG29\r\nM117 a\u2028M117 b")
+    command.serial_queue = serial_line.queue
+    with printer_answers_while_waiting(serial_line, command_module):
+        command.run_command()
+    assert serial_line.printer.received == ["G28", "G29", "M117 a",
+                                            "M117 b"]
+
+
+def test_execute_gcode_unknown_command_message():
+    """The message names the rejected gcode"""
+    match = MagicMock()
+    match.group.side_effect = \
+        lambda name: "x" if name == "unknown" else None
+    command = ExecuteGcode("G999")
+    with patch.object(module, "enqueue_list_from_str",
+                      return_value=[make_instruction(match)]), \
+            patch.object(command, "wait_while_running"), \
+            pytest.raises(CommandFailed) as failed:
+        command.run_command()
+    assert str(failed.value) == "Unknown command 'G999'"

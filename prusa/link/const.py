@@ -115,6 +115,9 @@ LCD_QUEUE_SIZE = 30
 # --- Serial queue ---
 RX_SIZE = 128  # Not used much, limits the max serial message size
 SERIAL_QUEUE_TIMEOUT = 25
+# While the printer works on a line, it says "busy" every 2 seconds. Silence
+# over a line of a stopped print means it got lost, do not hold the stop
+SERIAL_QUEUE_STOPPED_PRINT_TIMEOUT = 5
 SERIAL_QUEUE_MONITOR_INTERVAL = 1
 HISTORY_LENGTH = 100  # How many messages to remember for Resends
 
