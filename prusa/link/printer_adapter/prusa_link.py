@@ -996,7 +996,9 @@ class PrusaLink:
         state = self.state_manager.get_state()
         was_printing = state in PRINTING_STATES
         was_power_panic = self.state_manager.in_power_panic
-        if state in JOB_STARTING_STATES and not was_power_panic:
+        # The print state, an attention or error can hide it in get_state()
+        printing_state = self.model.state_manager.printing_state
+        if printing_state in JOB_STARTING_STATES and not was_power_panic:
             log.warning("The printer has reset or reconnected during a print,"
                         " the print gets stopped")
         else:
