@@ -142,6 +142,8 @@ PRINTER_BOOT_REGEX = re.compile(r"^start$")
 POWER_PANIC_REGEX = re.compile(r"^INT4$")
 LCD_UPDATE_REGEX = re.compile(r"^LCD status changed$")
 M110_REGEX = re.compile(r"^(N\d+)? *M110 ?N(?P<cmd_number>-?\d*)$")
+# Sets or turns off the "busy" keepalive of the firmware
+M113_REGEX = re.compile(r"^M113\b")
 FAN_ERROR_REGEX = re.compile(
     r"^(?P<fan_name>Extruder|Hotend|Print) fan speed is lower than expected$")
 D3_OUTPUT_REGEX = re.compile(
