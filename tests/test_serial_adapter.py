@@ -1,4 +1,5 @@
 """Tests of the serial adapter, with no real port and no threads"""
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,11 +9,19 @@ from prusa.link.printer_adapter.structures.module_data_classes import (  # type:
     Port,
 )
 from prusa.link.serial import serial_adapter as module  # type:ignore
+from prusa.link.serial import serial_queue as queue_module  # type:ignore
+from prusa.link.serial.instruction import Instruction  # type:ignore
 from prusa.link.serial.serial import SerialException  # type:ignore
 from prusa.link.serial.serial_adapter import (  # type:ignore
     PortAdapter,
     SerialAdapter,
 )
+from prusa.link.serial.serial_parser import SerialParser  # type:ignore
+from prusa.link.serial.serial_queue import (  # type:ignore
+    MonitoredSerialQueue,
+)
+
+from .util import PrinterOnPort, read_what_was_said, run_sender
 
 # pylint: disable=redefined-outer-name,protected-access
 
@@ -75,21 +84,27 @@ def test_initial_state(adapter):
 
 # --- port info ---
 
+MARKER = "PrusaLink detection 0123abcd"
+ANSWERS = ["3.14.0-1234", "ok", "300", "ok", MARKER, "ok"]
+
+
 def get_info(lines):
     """Asks the fake printer on the port, returns the port"""
     port = Port(path="/dev/ttyACM0")
     port_adapter = PortAdapter(port)
     port_adapter.serial = open_serial(lines)
-    SerialAdapter._get_info(port_adapter)
+    with patch.object(module.secrets, "token_hex", return_value="0123abcd"):
+        SerialAdapter._get_info(port_adapter)
     return port, port_adapter.serial
 
 
 def test_get_info_usable():
     """Type and firmware make the port usable"""
-    port, serial = get_info(["300", "3.14.0-1234"])
+    port, serial = get_info(ANSWERS)
     assert port.usable is True
     assert port.description == "Prusa I3MK3 - FW: 3.14.0-1234"
-    serial.write.assert_called_once_with(b"PRUSA Fir\nM862.2 Q\n")
+    serial.write.assert_called_once_with(
+        f"PRUSA Fir\nM862.2 Q\nM118 {MARKER}\n".encode())
 
 
 @pytest.mark.parametrize(("code", "name"), [
@@ -100,9 +115,35 @@ def test_get_info_usable():
 ])
 def test_get_info_usable_with_mmu(code, name):
     """A printer with the MMU enabled reports its own type code"""
-    port, _ = get_info([code, "3.14.1-8237"])
+    port, _ = get_info(["3.14.1-8237", "ok", code, "ok", MARKER, "ok"])
     assert port.usable is True
     assert port.description == f"Prusa {name} - FW: 3.14.1-8237"
+
+
+def test_get_info_reads_up_to_the_marker():
+    """The answers meant for what was sent earlier are read and skipped,
+    the reading ends with the ok of the marker"""
+    old_answers = ["ok", "3.14.0-1234", "ok", "300", "ok",
+                   "PrusaLink detection 99999999", "ok"]
+    port, serial = get_info(old_answers + ANSWERS + ["T:20"])
+    assert port.usable is True
+    assert serial.readline.call_count == len(old_answers) + len(ANSWERS)
+
+
+def test_get_info_older_firmware():
+    """Firmware older than 3.14 does not know M118, the marker comes back
+    in the message about the unknown code"""
+    port, serial = get_info(ANSWERS[:4] + [f"Unknown M code: M118 {MARKER}",
+                                           "ok", "T:20"])
+    assert port.usable is True
+    assert serial.readline.call_count == 6
+
+
+def test_get_info_without_the_marker(caplog):
+    """A printer which does not print the marker back is used anyway"""
+    port, _ = get_info(ANSWERS[:4])
+    assert port.usable is True
+    assert "did not print the marker back" in caplog.text
 
 
 @pytest.mark.parametrize(("lines", "text"), [
@@ -182,6 +223,21 @@ def test_detect_failure():
         SerialAdapter._detect(port_adapter)
     assert "Failed to open" in port_adapter.port.description
     assert port_adapter.port.checked is True
+
+
+def test_detect_port_breaks_after_the_answers():
+    """The cable gets disconnected after the printer has said what it is,
+    before the detection got to the end. The port is not used"""
+    port_adapter = PortAdapter(Port(path="/dev/ttyACM0", is_rpi_port=True))
+    serial = open_serial(ANSWERS[:4])
+    serial.readline.side_effect = [line.encode() + b"\n"
+                                   for line in ANSWERS[:4]] \
+        + [SerialException("The serial became disconnected.")]
+    with patch.object(module, "Serial", return_value=serial), \
+            patch.object(module, "prctl_name"):
+        SerialAdapter._detect(port_adapter)
+    assert port_adapter.port.usable is False
+    serial.close.assert_called_once_with()
 
 
 def test_detect_closes_the_port_on_failure():
@@ -499,3 +555,121 @@ def test_power_panic_flags(adapter):
     assert not adapter._work_around_power_panic.is_set()
     adapter.power_panic_unblock()
     assert adapter._work_around_power_panic.is_set()
+
+
+# --- reconnection, with a printer on the port ---
+
+@pytest.fixture
+def connection(tmp_path):
+    """PrusaLink's end of the serial line: the serial adapter, the serial
+    parser and the monitored serial queue, with a printer on the USB port.
+    No thread runs on its own: the port detection runs right away, the
+    reader and sender threads do their work when the test says so"""
+    printer = PrinterOnPort()
+
+    def thread(target, args=(), name=None, **_):
+        instance = MagicMock()
+        if name == "port_detector":
+            instance.start.side_effect = lambda: target(*args)
+        return instance
+
+    with patch.object(module, "Thread", side_effect=thread), \
+            patch.object(module, "SERIAL") as serial_condition, \
+            patch.object(module, "prctl_name"), \
+            patch.object(module, "sleep"), \
+            patch.object(module, "time", return_value=0), \
+            patch.object(module, "Serial", side_effect=printer.open), \
+            patch.object(module, "get_usb_printers", return_value=[]), \
+            patch.object(module.os.path, "realpath",
+                         return_value="/dev/ttyACM0"), \
+            patch.object(SerialAdapter, "is_rpi_port", return_value=False), \
+            patch.object(queue_module, "RPI_ENABLED"), \
+            patch.object(queue_module, "SERIAL", True), \
+            patch.object(queue_module, "InterestingLogRotator"), \
+            patch.object(queue_module, "Thread"), \
+            patch.object(queue_module, "prctl_name"), \
+            patch.object(queue_module, "IsPlannerFed") as planner:
+        serial_condition.__bool__.return_value = False
+        planner.return_value.return_value = False
+        try:
+            parser = SerialParser()
+            adapter_ = SerialAdapter(parser, MagicMock(),
+                                     configured_port="/dev/ttyACM0")
+            queue = MonitoredSerialQueue(adapter_, parser,
+                                         str(tmp_path / "threshold"))
+            adapter_._renew_serial_connection(starting=True)
+            read_what_was_said(adapter_)
+            yield SimpleNamespace(adapter=adapter_, queue=queue,
+                                  printer=printer)
+        finally:
+            SerialAdapter._MCSingleton__instance = None
+            MonitoredSerialQueue._MCSingleton__instance = None
+            SerialParser._MCSingleton__instance = None
+
+
+def reconnect(connection):
+    """The USB cable gets disconnected and connected again. The reader
+    thread fails to read, closes the port and opens it again"""
+    connection.adapter.close()
+    connection.adapter._renew_serial_connection()
+
+
+def send(connection, gcode):
+    """The sender thread sends the gcode"""
+    instruction = Instruction(gcode)
+    connection.queue.enqueue_one(instruction)
+    run_sender(connection.queue)
+    return instruction
+
+
+def test_connection_is_made(connection):
+    """The printer answers the port detection, the port gets used"""
+    assert connection.adapter.data.using_port.description == \
+        f"Prusa I3MK3S - FW: {PrinterOnPort.FIRMWARE}"
+    assert connection.printer.received[:2] == ["PRUSA Fir", "M862.2 Q"]
+    assert connection.printer.received[2].startswith("M118 ")
+
+
+def test_detection_answers_are_no_answer_to_a_lost_gcode(connection):
+    """Over USB, opening the port resets the printer, the gcode sent
+    before the cable got disconnected is lost. The printer answers the
+    port detection. The reader thread goes on reading, before the
+    reconnection thread of the serial queue throws the lost gcode out.
+    Nothing the printer said is taken for the answer to the lost gcode"""
+    connection.printer.resets = True
+    home = send(connection, "G28")
+    assert connection.printer.gcodes == ["G28"]
+
+    reconnect(connection)
+    read_what_was_said(connection.adapter)
+    assert not home.is_confirmed()
+
+    connection.queue._printer_reconnected(was_printing=False,
+                                          was_power_panic=False)
+    assert home.flushed
+
+
+def test_late_detection_answers_are_no_answer_to_a_new_gcode(connection):
+    """Without a reset (PrusaLink disables them over USB for a print) the
+    printer goes on with the gcode it got before the cable got
+    disconnected and says it is busy. The detection gives up on the busy
+    printer and tries again later. Then the printer gets done and answers
+    the questions of both detections. Nothing of that is taken for the
+    answer to the gcode sent after the reconnection"""
+    printer = connection.printer
+    send(connection, "G28")
+    printer.takes(reads=2)
+
+    reconnect(connection)
+    assert [gcode.split()[0] for gcode in printer.received[3:]] == [
+        "G28", "PRUSA", "M862.2", "M118", "PRUSA", "M862.2", "M118"]
+    assert not printer.buffer
+    connection.queue._printer_reconnected(was_printing=False,
+                                          was_power_panic=False)
+    temperatures = send(connection, "M105")
+    read_what_was_said(connection.adapter)
+    assert not temperatures.is_confirmed()
+
+    printer.answer("T:215.0 /215.0 B:60.0 /60.0")
+    read_what_was_said(connection.adapter)
+    assert temperatures.is_confirmed()

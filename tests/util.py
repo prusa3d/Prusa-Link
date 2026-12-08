@@ -2,9 +2,11 @@
 import re
 from collections import deque
 from threading import Event
-from typing import Deque, List
+from typing import Deque, List, Optional
 from unittest import mock
 from unittest.mock import Mock, patch
+
+from prusa.link.util import decode_line  # type:ignore
 
 
 def waiter(event: Event):
@@ -189,3 +191,96 @@ def printer_answers_while_waiting(serial_line, waiting_module):
 
     return patch.object(waiting_module, "wait_for_instruction",
                         side_effect=wait)
+
+
+class PrinterOnPort(FakePrinter):
+    """
+    The printer (Prusa-Firmware for the MK3) as the serial adapter sees it,
+    at the other end of a serial port. What it says waits in the port
+    until it is read. The questions of the port detection it answers as
+    soon as it gets to them, the other gcodes when the test says so. While
+    a gcode runs, it says it is busy every two seconds, which is also how
+    long reading a line waits for it. Opening the port throws out
+    everything the printer said while it was closed, and resets the printer
+    over USB, if the resets are enabled.
+    """
+
+    FIRMWARE = "3.14.1-8237"
+    TYPE = "302"
+
+    def __init__(self, resets=False, keepalive=True):
+        super().__init__(serial_parser=None)
+        self.output: Deque[str] = deque()  # said, but not read yet
+        self.resets = resets
+        self.keepalive = keepalive
+        self.is_open = False
+        self.dtr = True
+        self.reads_to_finish: Optional[int] = None
+
+    def open(self, **_) -> "PrinterOnPort":
+        """Serial() opens the port. Returns the open port"""
+        self.output.clear()
+        self.is_open = True
+        if self.resets:
+            self.reset()
+        return self
+
+    def close(self) -> None:
+        """Nobody listens to the printer any more"""
+        self.is_open = False
+
+    def say(self, line: str) -> None:
+        """The line waits in the port, until it is read. Nobody hears it,
+        if the port is closed"""
+        if self.is_open:
+            self.output.append(line)
+
+    def write(self, data: bytes) -> None:
+        """The written lines come into the buffer of the printer"""
+        for line in data.decode("ASCII").splitlines():
+            self.buffer.append(line)
+            self.received.append(gcode_of(line))
+        self._answer_questions()
+
+    def answer(self, *output: str) -> str:
+        """The oldest gcode is done, the printer goes on with the next"""
+        gcode = super().answer(*output)
+        self._answer_questions()
+        return gcode
+
+    def takes(self, reads: int) -> None:
+        """The running gcode gets done when the port is read this many
+        times while the printer has nothing to say"""
+        self.reads_to_finish = reads
+
+    def readline(self) -> bytes:
+        """What the port reader gets"""
+        if not self.output and self.buffer \
+                and self.reads_to_finish is not None:
+            self.reads_to_finish -= 1
+            if self.reads_to_finish == 0:
+                self.reads_to_finish = None
+                self.answer()
+        if self.output:
+            return f"{self.output.popleft()}\n".encode("ASCII")
+        if self.buffer and self.keepalive:
+            return b"echo:busy: processing\n"
+        return b""  # nothing came in time
+
+    def _answer_questions(self):
+        """Answers the questions of the port detection, which come next.
+        M118 prints its text back"""
+        answers = {"PRUSA Fir": self.FIRMWARE, "M862.2 Q": self.TYPE}
+        while self.buffer and (self.buffer[0] in answers
+                               or self.buffer[0].startswith("M118 ")):
+            line = self.buffer.popleft()
+            self.say(answers.get(line, line[len("M118 "):]))
+            self.say("ok")
+
+
+def read_what_was_said(adapter) -> None:
+    """Does what the reader thread of the serial adapter does: hands every
+    line the printer has said to the serial parser"""
+    port = adapter.serial
+    while port.output:
+        adapter.serial_parser.decide(decode_line(adapter.serial.readline()))
