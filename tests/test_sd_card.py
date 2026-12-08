@@ -24,6 +24,8 @@ from prusa.link.printer_adapter.structures.regular_expressions import (  # type:
     SD_PRESENT_REGEX,
 )
 
+from .util import printer_resets_while_waiting
+
 # pylint: disable=redefined-outer-name,protected-access
 
 
@@ -179,7 +181,7 @@ def card():
 
 def listing(*lines):
     """What the instruction captured"""
-    instruction = MagicMock()
+    instruction = MagicMock(flushed=False)
     instruction.get_matches.return_value = [
         LFN_CAPTURE.match(line) for line in
         ("Begin file list", *lines, "End file list")]
@@ -382,3 +384,19 @@ def test_menu_name_is_a_file(card):
     found = collect(card.menu_found_signal)
     card.handle_special_menu(parse('M~1.GCO 10 "PrusaLink menu"'))
     assert not found
+
+
+def test_update_interrupted_by_a_printer_reset(serial_line):
+    """The printer resets in the middle of the file listing. The partial
+    listing is not used, the files get listed again"""
+    model = MagicMock()
+    model.state_manager.current_state = State.IDLE
+    card = SDCard(serial_line.queue, MagicMock(), model)
+    updated = collect(card.tree_updated_signal)
+    with printer_resets_while_waiting(serial_line, module,
+                                      "Begin file list",
+                                      'A~1.GCO 10 "a.gcode"'):
+        card.update()
+    assert not updated
+    assert card.data.sd_state == SDState.UNSURE
+    assert card.data.invalidated is True
