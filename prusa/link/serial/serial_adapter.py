@@ -4,11 +4,12 @@ import glob
 import logging
 import os
 import re
+import secrets
 from importlib import util
 from pathlib import Path
 from threading import Event, RLock
 from time import sleep, time
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from blinker import Signal  # type: ignore
 from prusa.connect.printer.conditions import CondState
@@ -30,6 +31,7 @@ from ..printer_adapter.structures.module_data_classes import (
 from ..printer_adapter.structures.regular_expressions import (
     ATTENTION_REGEX,
     BUSY_REGEX,
+    CONFIRMATION_REGEX,
     FW_REGEX,
     PRINTER_TYPE_REGEX,
 )
@@ -118,8 +120,16 @@ class SerialAdapter(metaclass=MCSingleton):
 
     @staticmethod
     def _get_info(port_adapter: PortAdapter):
-        """Gets info about the supplied port
-        returns whether it figured something out or not"""
+        """
+        Asks the printer on the port what it is. The questions end with
+        a marker the printer prints back (M118, older firmware prints it
+        as an unknown code). The printer answers in order, so everything
+        before the answers was meant for something sent earlier: before
+        a reconnection, or by a detection which gave up on a busy printer.
+        Everything up to the ok of the marker is read here, none of the oks
+        may get to the serial queue, it would take them for answers to what
+        it sends.
+        """
         serial = port_adapter.serial
         port = port_adapter.port
 
@@ -128,32 +138,55 @@ class SerialAdapter(metaclass=MCSingleton):
                                   "(mostly for mypy to stop crying)")
 
         name = version = error_text = None
-        serial.write(b"PRUSA Fir\nM862.2 Q\n")
+        marker = f"PrusaLink detection {secrets.token_hex(4)}"
+        marker_seen = answered = False
+        serial.write(f"PRUSA Fir\nM862.2 Q\nM118 {marker}\n".encode())
         timeout_at = time() + 5
         while (raw_line := serial.readline()) and time() < timeout_at:
             line = decode_line(raw_line)
             log.debug("Printer detection for '%s' returned: %s",
                       port.path, line)
-            if match := PRINTER_TYPE_REGEX.match(line):
-                if (code := int(match.group("code"))) in PRINTER_TYPES:
-                    name = "Prusa " + PRINTER_TYPES[code].name
-                else:
-                    error_text = "The printer is not supported"
-            elif match := FW_REGEX.match(line):
-                version = match.group("version")
-            elif BUSY_REGEX.match(line):
-                error_text = "The printer is busy"
-            elif ATTENTION_REGEX.match(line):
-                error_text = "The printer wants user attention"
+            if marker in line:
+                marker_seen = True
+            elif marker_seen and CONFIRMATION_REGEX.match(line):
+                answered = True
+                break
+            else:
+                new_name, new_version, error_text = \
+                    SerialAdapter._read_answer(line)
+                name = new_name or name
+                version = new_version or version
 
-            if name and version:
-                port.usable = True
-                port.description = f"{name} - FW: {version}"
-                return
             if error_text:
                 port.description = error_text
                 return
+
+        if name and version:
+            if not answered:
+                log.warning("The printer on '%s' did not print the marker "
+                            "back, an ok meant for the detection can "
+                            "confirm what PrusaLink sends next", port.path)
+            port.usable = True
+            port.description = f"{name} - FW: {version}"
+            return
         port.description = "A printer did not answer in time"
+
+    @staticmethod
+    def _read_answer(line: str,
+                     ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """What the detection learns from the line of the printer:
+        the printer name, the firmware version and what is wrong"""
+        if match := PRINTER_TYPE_REGEX.match(line):
+            if (code := int(match.group("code"))) in PRINTER_TYPES:
+                return "Prusa " + PRINTER_TYPES[code].name, None, None
+            return None, None, "The printer is not supported"
+        if match := FW_REGEX.match(line):
+            return None, match.group("version"), None
+        if BUSY_REGEX.match(line):
+            return None, None, "The printer is busy"
+        if ATTENTION_REGEX.match(line):
+            return None, None, "The printer wants user attention"
+        return None, None, None
 
     @staticmethod
     def _detect(port_adapter: PortAdapter):
