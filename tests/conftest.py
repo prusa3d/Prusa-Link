@@ -1,6 +1,7 @@
-"""Fixtures for the tests of the web application"""
+"""Fixtures for the tests of the web application and of the serial line"""
 
-# pylint: disable=redefined-outer-name
+# pylint: disable=redefined-outer-name,protected-access
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,11 +12,19 @@ from prusa.link.const import SD_STORAGE_NAME  # type:ignore
 from prusa.link.printer_adapter.structures.model_classes import (  # type:ignore  # noqa: E501
     JobState,
 )
+from prusa.link.serial import (
+    serial_queue as serial_queue_module,  # type:ignore  # noqa: E501
+)
+from prusa.link.serial.serial_parser import SerialParser  # type:ignore
+from prusa.link.serial.serial_queue import (  # type:ignore
+    MonitoredSerialQueue,
+)
 from prusa.link.web import files as web_files  # type:ignore
 from prusa.link.web import files_legacy  # type:ignore
 from prusa.link.web.lib import files as lib_files  # type:ignore
 from prusa.link.web.lib.core import app  # type:ignore
 
+from .util import FakePrinter
 from .web_util import API_KEY, Client
 
 LOCAL = "PrusaLink gcodes"
@@ -98,3 +107,27 @@ def meta():
         for mock in (meta_class.return_value, get_metadata.return_value):
             mock.get.side_effect = lambda key, default=None: default
         yield meta_class
+
+
+@pytest.fixture
+def serial_line(tmp_path):
+    """A real serial queue (the monitored one PrusaLink uses) and serial
+    parser with a fake printer on the other end of the line. No thread
+    runs: run_sender() from the test utilities does the work of the sender
+    thread"""
+    with patch.object(serial_queue_module, "RPI_ENABLED"), \
+            patch.object(serial_queue_module, "SERIAL", True), \
+            patch.object(serial_queue_module, "InterestingLogRotator"), \
+            patch.object(serial_queue_module, "Thread"), \
+            patch.object(serial_queue_module, "prctl_name"), \
+            patch.object(serial_queue_module, "IsPlannerFed") as planner:
+        planner.return_value.return_value = False
+        try:
+            parser = SerialParser()
+            printer = FakePrinter(parser)
+            queue = MonitoredSerialQueue(printer, parser,
+                                         str(tmp_path / "threshold"))
+            yield SimpleNamespace(queue=queue, printer=printer)
+        finally:
+            MonitoredSerialQueue._MCSingleton__instance = None
+            SerialParser._MCSingleton__instance = None
