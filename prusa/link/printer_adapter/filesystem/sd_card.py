@@ -296,6 +296,10 @@ class SDCard(ThreadedUpdatable):
             return
 
         file_tree_parser = self._construct_file_tree()
+        if file_tree_parser is None:
+            # Do not publish a partial listing, list the files again
+            self.data.invalidated = True
+            return
 
         self.handle_special_menu(file_tree_parser)
 
@@ -339,7 +343,7 @@ class SDCard(ThreadedUpdatable):
         """
         self.data.is_flash_air = is_flash_air
 
-    def _construct_file_tree(self) -> FileTreeParser:
+    def _construct_file_tree(self) -> Optional[FileTreeParser]:
         """
         Uses M20 LT to get the list of paths.
 
@@ -357,13 +361,18 @@ class SDCard(ThreadedUpdatable):
         fills in missing extensions
 
         :return: The constructed file tree. Also the translation data for
-        converting between all used path formats get saved at the end
+        converting between all used path formats get saved at the end.
+        None if the listing got interrupted, for example by a printer reset
         """
 
         instruction = enqueue_matchable(self.serial_queue,
                                         message="M20 LT",
                                         regexp=LFN_CAPTURE)
-        wait_for_instruction(instruction, should_wait_evt=self.quit_evt)
+        if not wait_for_instruction(instruction,
+                                    should_wait_evt=self.quit_evt) \
+                or instruction.flushed:
+            log.debug("The SD card listing got interrupted")
+            return None
         matches = instruction.get_matches()
         file_tree_parser = FileTreeParser(matches)
         return file_tree_parser
