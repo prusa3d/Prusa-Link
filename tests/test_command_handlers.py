@@ -40,6 +40,11 @@ from prusa.link.printer_adapter.structures.model_classes import (  # type:ignore
     JobState,
 )
 
+from .util import (
+    printer_answers_while_waiting,
+    printer_resets_while_waiting,
+)
+
 # pylint: disable=redefined-outer-name,protected-access,unused-argument
 
 
@@ -81,7 +86,7 @@ def model(components):
 
 def make_instruction(match=None, confirmed=True):
     """An instruction, which was confirmed (or not)"""
-    instruction = MagicMock()
+    instruction = MagicMock(flushed=False)
     instruction.is_confirmed.return_value = confirmed
     instruction.match.return_value = match
     return instruction
@@ -760,3 +765,36 @@ def test_pp_recovery_file_gone(recovery):
     with pytest.raises(CommandFailed, match="disappeared"):
         recovery.run_command()
     recovery.file_printer.print.assert_not_called()
+
+
+def test_execute_gcode_printer_reset(serial_line, state_manager):
+    """The printer resets before it finishes the user's gcode: the command
+    fails, the gcode did not run. The command does not wait for its state
+    change anymore"""
+    command = ExecuteGcode("G28\nG29")
+    command.serial_queue = serial_line.queue
+    with printer_resets_while_waiting(serial_line, command_module), \
+            pytest.raises(CommandFailed):
+        command.run_command()
+    state_manager.stop_expecting_change.assert_called_once_with()
+
+
+def test_execute_gcode_non_ascii(serial_line):
+    """The printer gets only ASCII, like from a printed file"""
+    command = ExecuteGcode("M117 Příliš žluťoučký kůň ; a comment\n; only")
+    command.serial_queue = serial_line.queue
+    with printer_answers_while_waiting(serial_line, command_module):
+        command.run_command()
+    assert serial_line.printer.received == ["M117 Prilis zlutoucky kun"]
+
+
+def test_stop_print_printer_reset(serial_line, state_manager):
+    """The printer resets before it answers M603: the command fails and
+    does not wait for its state change anymore"""
+    command = StopPrint()
+    command.serial_queue = serial_line.queue
+    with printer_resets_while_waiting(serial_line, command_module), \
+            pytest.raises(CommandFailed):
+        command.run_command()
+    state_manager.stop_expecting_change.assert_called_once_with()
+    state_manager.state_changed_signal.disconnect.assert_called_once()

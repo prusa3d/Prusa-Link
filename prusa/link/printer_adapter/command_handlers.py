@@ -31,6 +31,7 @@ from ..util import (
     _parse_little_endian_uint32,
     file_is_on_sd,
     get_d3_code,
+    get_gcode,
     load_pp_data,
     round_to_five,
 )
@@ -158,23 +159,26 @@ class TryUntilState(Command):
 
         self.state_manager.state_changed_signal.connect(state_changed)
 
-        self.do_instruction(gcode)
+        # Stop expecting the change also when the gcode fails, the next
+        # state change would be attributed to this command otherwise
+        try:
+            self.do_instruction(gcode)
 
-        # Wait max n seconds for the desired state
-        wait_until = time() + STATE_CHANGE_TIMEOUT
-        succeeded = False
+            # Wait max n seconds for the desired state
+            wait_until = time() + STATE_CHANGE_TIMEOUT
+            succeeded = False
 
-        # Crush an edge case where we already are in the desired state
-        if self.model.state_manager.current_state in desired_states:
-            self.right_state.set()
+            # Crush an edge case where we already are in the desired state
+            if self.model.state_manager.current_state in desired_states:
+                self.right_state.set()
 
-        while (not self.quit_evt.is_set()
-               and time() < wait_until
-               and not succeeded):
-            succeeded = self.right_state.wait(QUIT_INTERVAL)
-
-        self.state_manager.state_changed_signal.disconnect(state_changed)
-        self.state_manager.stop_expecting_change()
+            while (not self.quit_evt.is_set()
+                   and time() < wait_until
+                   and not succeeded):
+                succeeded = self.right_state.wait(QUIT_INTERVAL)
+        finally:
+            self.state_manager.state_changed_signal.disconnect(state_changed)
+            self.state_manager.stop_expecting_change()
 
         if not succeeded:
             log.debug("Could not get from %s to one of these: %s",
@@ -357,35 +361,37 @@ class ExecuteGcode(Command):
             StateChange(command_id=self.command_id,
                         default_source=self.source))
 
+        # Only ASCII can be sent to the printer, the same way as when
+        # printing a file
         line_list = []
         for line in self.gcode.split("\n"):
-            if line.strip():
-                line_list.append(line.replace("\r", ""))
+            gcode = get_gcode(line)
+            if gcode:
+                line_list.append(gcode)
 
-        # try running every line
-        # Do this manually as it's the only place where a list
-        # has to be enqueued
-        instruction_list = enqueue_list_from_str(self.serial_queue,
-                                                 line_list,
-                                                 REJECTION_REGEX,
-                                                 to_front=True)
+        try:
+            # try running every line
+            # Do this manually as it's the only place where a list
+            # has to be enqueued
+            instruction_list = enqueue_list_from_str(self.serial_queue,
+                                                     line_list,
+                                                     REJECTION_REGEX,
+                                                     to_front=True)
 
-        for instruction in instruction_list:
-            self.wait_while_running(instruction)
+            for instruction in instruction_list:
+                self.wait_for_instruction(instruction)
 
-            if not instruction.is_confirmed():
-                raise CommandFailed("Command interrupted")
-
-            match = instruction.match()
-            if match:
-                if match.group("unknown") is not None:
-                    raise CommandFailed(f"Unknown command '{self.gcode}')")
-                if match.group("cold") is not None:
-                    raise CommandFailed("Cold extrusion prevented")
-
-        # If the gcode execution did not cause a state change
-        # stop expecting it
-        self.state_manager.stop_expecting_change()
+                match = instruction.match()
+                if match:
+                    if match.group("unknown") is not None:
+                        raise CommandFailed(
+                            f"Unknown command '{self.gcode}')")
+                    if match.group("cold") is not None:
+                        raise CommandFailed("Cold extrusion prevented")
+        finally:
+            # If the gcode execution did not cause a state change, or it
+            # failed, stop expecting it
+            self.state_manager.stop_expecting_change()
 
     @staticmethod
     def _get_state_change(default_source):
