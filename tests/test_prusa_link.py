@@ -58,6 +58,21 @@ def test_mmu_info_changed():
         slots=MMU_SLOT_COUNTS[MMUType.MMU3])
 
 
+def test_mmu_info_changed_without_the_version():
+    """A connected MMU is sent without the version when it is not known,
+    the version follows when it gets read"""
+    prusa_link = mmu_prusa_link(True)
+    prusa_link.printer_polling.mmu_version.valid = False
+    prusa_link.printer_polling.mmu_version.value = None
+    PrusaLink.mmu_info_changed(prusa_link, None)
+    assert prusa_link.printer.mmu_enabled is True
+    assert prusa_link.printer.mmu_fw is None
+    prusa_link.printer.event_cb.assert_called_once_with(
+        event=Event.INFO, source=Source.FIRMWARE,
+        mmu={"enabled": True},
+        slots=MMU_SLOT_COUNTS[MMUType.MMU3])
+
+
 def test_mmu_info_changed_disconnected():
     """A disconnected MMU is sent without the version and slots"""
     prusa_link = mmu_prusa_link(False)
