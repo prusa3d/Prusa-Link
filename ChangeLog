@@ -23,6 +23,8 @@
     * Communicate with Connect over WebSocket instead of the previous protocol, for faster response times
     * Show Connect problems on the printer display as "Connect unreachable", "Connect no response" or "Connect error 4xx" instead of "No Internet access" when Connect is just slow (#728)
     * Keep detecting the other USB cameras when one video or media device is broken
+    * The Raspberry Pi image runs the boot script as root only from a root-owned location, the user can no longer change what runs as root at boot
+    * Find prusalink.ini and prusa_printer_settings.ini in the boot partition of the SD card on Raspberry Pi OS Bookworm, which mounts it at /boot/firmware
 
 0.8.1 (2024-06-28)
     * Add a v4l2 workaround so broken camera handles are disqualified from scan
