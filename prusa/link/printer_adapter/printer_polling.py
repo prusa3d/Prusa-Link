@@ -34,6 +34,7 @@ from .filesystem.sd_card import SDCard
 from .job import Job
 from .model import Model
 from .structures.item_updater import (
+    GatherInterrupted,
     ItemUpdater,
     SideEffectOnly,
     WatchedGroup,
@@ -465,6 +466,19 @@ class PrinterPolling:
         """Gather helper returning if the component is still running"""
         return self.item_updater.running
 
+    def _wait_for_answer(self, instruction):
+        """Waits for the printer to answer the instruction. Raises
+        GatherInterrupted if the waiting stopped, or if the serial queue
+        threw the instruction out (printer reset, print stop), because
+        the printer did not answer it then."""
+        if not wait_for_instruction(instruction, self.should_wait):
+            raise GatherInterrupted(
+                f"Stopped waiting for the answer to {instruction.message}")
+        if instruction.flushed:
+            raise GatherInterrupted(
+                f"{instruction.message} was thrown out of the serial queue "
+                f"before the printer answered it")
+
     def do_matchable(self, gcode, regex, to_front=False, has_to_match=True):
         """Analog to the command one, as the getters do this
         over and over again"""
@@ -473,7 +487,7 @@ class PrinterPolling:
                                         regex,
                                         to_front=to_front,
                                         has_to_match=has_to_match)
-        wait_for_instruction(instruction, self.should_wait)
+        self._wait_for_answer(instruction)
         match = instruction.match()
         if match is None:
             raise RuntimeError("Printer responded with something unexpected")
@@ -483,7 +497,7 @@ class PrinterPolling:
         """Send an instruction with multiple lines as output"""
         instruction = enqueue_matchable(
             self.serial_queue, gcode, regex, to_front=to_front)
-        wait_for_instruction(instruction, self.should_wait)
+        self._wait_for_answer(instruction)
         matches = instruction.get_matches()
         if not matches:
             raise RuntimeError(f"There are no matches for {gcode}. "

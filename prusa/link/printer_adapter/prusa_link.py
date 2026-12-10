@@ -33,6 +33,7 @@ from ..conditions import HW, ROOT_COND, UPGRADED, use_connect_errors
 from ..config import Config, Settings
 from ..const import (
     BASE_STATES,
+    JOB_STARTING_STATES,
     MK25_PRINTERS,
     PATH_WAIT_TIMEOUT,
     PRINTER_CONF_TYPES,
@@ -992,8 +993,14 @@ class PrusaLink:
         Stops serial prints, flushes the serial queue, updates the state and
         tries to send its info again.
         """
-        was_printing = self.state_manager.get_state() in PRINTING_STATES
+        state = self.state_manager.get_state()
+        was_printing = state in PRINTING_STATES
         was_power_panic = self.state_manager.in_power_panic
+        if state in JOB_STARTING_STATES and not was_power_panic:
+            log.warning("The printer has reset or reconnected during a print,"
+                        " the print gets stopped")
+        else:
+            log.info("The printer has reset or reconnected")
         self.file_printer.stop_print()
         self.file_printer.wait_stopped()
         self.serial_queue.printer_reconnected(was_printing, was_power_panic)

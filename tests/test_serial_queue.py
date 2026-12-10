@@ -411,6 +411,17 @@ def test_flush_print_queue_confirms_the_current_one(queue):
     queue.flush_print_queue()
     assert queue.current_instruction is None
     assert instruction.is_confirmed()
+    assert instruction.flushed
+
+
+def test_flush_print_queue_throws_out_a_poll(queue):
+    """A poll in flight during a print stop is thrown out unanswered"""
+    instruction = MandatoryMatchableInstruction("M27 P")
+    queue.enqueue_one(instruction, to_front=True)
+    queue._send()
+    queue.flush_print_queue()
+    assert instruction.is_confirmed()
+    assert instruction.flushed
 
 
 def test_flush_queues(queue):
@@ -427,6 +438,7 @@ def test_flush_queues(queue):
     assert queue.current_instruction is None
     assert all(i.is_confirmed() for i in instructions)
     assert len(written(queue)) == before
+    assert all(i.flushed for i in instructions)
 
 
 # --- reconnection ---

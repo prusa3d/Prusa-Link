@@ -42,6 +42,42 @@ def test_sent_and_confirm():
     assert instruction.wait_for_confirmation(timeout=0)
 
 
+def test_force_confirm_marks_flushed():
+    """A force confirmation means the printer has not answered"""
+    instruction = Instruction("G28")
+    instruction.sent()
+    assert instruction.confirm()
+    assert not instruction.flushed
+
+    instruction = Instruction("G28")
+    instruction.sent()
+    assert instruction.confirm(force=True)
+    assert instruction.flushed
+
+
+def test_force_confirm_after_answer_is_not_flushed():
+    """An instruction the printer already answered stays answered"""
+    instruction = Instruction("G28")
+    instruction.sent()
+    assert instruction.confirm()
+    assert instruction.confirm(force=True)
+    assert not instruction.flushed
+
+
+def test_mandatory_matchable_flushed_without_output():
+    """A mandatory matchable refuses a normal confirmation without
+    output, the force one goes through and marks it flushed"""
+    instruction = MandatoryMatchableInstruction(
+        "M27 P", capture_matching=re.compile(r"^Not SD printing$"))
+    instruction.sent()
+    assert not instruction.confirm()
+    assert not instruction.flushed
+    assert instruction.confirm(force=True)
+    assert instruction.is_confirmed()
+    assert instruction.flushed
+    assert not instruction.get_matches()
+
+
 def test_reset():
     """Reset makes the instruction unsent again"""
     instruction = Instruction("G28")
