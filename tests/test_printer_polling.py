@@ -149,12 +149,30 @@ def test_printer_info_waits_for_the_mmu_version():
     polling = MagicMock()
     polling.mmu_connected.value = True
     polling.mmu_version.valid = False
+    polling.telemetry = []
+    polling.other_stuff = []
     PrinterPolling._printer_info_became_valid(polling, None)
     polling._send_info_if_changed.assert_not_called()
 
     polling.mmu_version.valid = True
     PrinterPolling._printer_info_became_valid(polling, None)
     polling._send_info_if_changed.assert_called_once()
+
+
+def test_telemetry_does_not_wait_for_the_mmu_version():
+    """A failing MMU version query (like the one character CRC of the MMU
+    3.0.3 before it was accepted) must not keep the printer busy forever"""
+    polling = MagicMock()
+    polling.mmu_connected.value = True
+    polling.mmu_version.valid = False
+    polling.telemetry = [MagicMock(name="telemetry")]
+    polling.other_stuff = [MagicMock(name="other_stuff")]
+    PrinterPolling._printer_info_became_valid(polling, None)
+    enabled = [call.args[0] for call
+               in polling.item_updater.enable.call_args_list]
+    assert polling.telemetry[0] in enabled
+    assert polling.other_stuff[0] in enabled
+    polling._send_info_if_changed.assert_not_called()
 
 
 def test_mmu_version():

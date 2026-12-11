@@ -722,15 +722,15 @@ class PrusaLink:
         """Sends the mmu connection status"""
         mmu_connected = self.printer_polling.mmu_connected.value
         mmu_version = self.printer_polling.mmu_version.value
-        if not mmu_connected:
-            mmu_version = None
 
         self.printer.mmu_enabled = mmu_connected
         # Hardcoded MMU3, sorry
         self.printer.mmu_type = MMUType.MMU3 if mmu_connected else None
 
-        if not self.printer_polling.mmu_version.valid:
-            return
+        # Without the version (not read yet or failing), tell Connect at least
+        # that the MMU is there, the version follows when it gets read
+        if not mmu_connected or not self.printer_polling.mmu_version.valid:
+            mmu_version = None
 
         self.printer.mmu_fw = mmu_version
 
@@ -740,7 +740,8 @@ class PrusaLink:
         kwargs: Dict[str, Any] = {}
         mmu = {"enabled": mmu_connected}
         if mmu_connected and self.printer.mmu_type is not None:
-            mmu["version"] = mmu_version
+            if mmu_version is not None:
+                mmu["version"] = mmu_version
             kwargs["slots"] = MMU_SLOT_COUNTS[self.printer.mmu_type]
         kwargs["mmu"] = mmu
 

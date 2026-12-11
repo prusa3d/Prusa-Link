@@ -1069,13 +1069,13 @@ class PrinterPolling:
         Also activated when the mmu version becomes valid
         This only works because the mmu_version cannot become valide unless
         the printer_info is valid already
+
+        The info carries the MMU version, so it waits for it. The telemetry
+        does not, a failing version query must not keep the printer busy
         """
 
-        if self.mmu_connected.value:
-            if not self.mmu_version.valid:
-                return  # We'll get here again when it becomes valid
-
-        self._send_info_if_changed()
+        if not self.mmu_connected.value or self.mmu_version.valid:
+            self._send_info_if_changed()
         for item in itertools.chain(self.telemetry, self.other_stuff):
             self.item_updater.enable(item)
 
