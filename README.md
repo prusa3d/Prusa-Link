@@ -52,8 +52,9 @@ username: jo
 password: raspberry
 ```
 
-`sudo` asks for the password of the user, the image does not allow it
-without one.
+The image asks you to change this password at the first login, unless you
+set your own in Raspberry Pi Imager. `sudo` asks for the password of the
+user, the image does not allow it without one.
 
 ### Configuring PrusaLink on the SD card
 

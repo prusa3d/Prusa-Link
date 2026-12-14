@@ -31,4 +31,5 @@ message "/dev/ttyAMA0" "Starting PrusaLink";
 install -d -o "$username" -g "$group" -m 755 /run/prusalink /var/lib/prusalink
 rm -f /run/prusalink/manager.pid
 export PYTHONOPTIMIZE=2
-su $username -c "/home/$username/.local/bin/prusalink-manager -p /home/$username/.local/bin/ start"
+# Not su, it refuses the user until they change the expired password
+runuser $username -c "/home/$username/.local/bin/prusalink-manager -p /home/$username/.local/bin/ start"

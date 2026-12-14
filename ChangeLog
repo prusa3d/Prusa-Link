@@ -26,7 +26,7 @@
     * The Raspberry Pi image runs the boot script as root only from a root-owned location, the user can no longer change what runs as root at boot
     * Find prusalink.ini and prusa_printer_settings.ini in the boot partition of the SD card on Raspberry Pi OS Bookworm, which mounts it at /boot/firmware
     * The multi-instance manager runs as the user instead of root, it no longer writes udev rules and keeps its configuration in /var/lib/prusalink, where the configuration from /etc/prusalink is copied on the first start
-    * sudo on the Raspberry Pi image asks for the user's password
+    * sudo on the Raspberry Pi image asks for the user's password, and the default password must be changed at the first login
 
 0.8.1 (2024-06-28)
     * Add a v4l2 workaround so broken camera handles are disqualified from scan

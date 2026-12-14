@@ -57,6 +57,8 @@ OUTPUT_IMAGE_PATTERN = "prusalink{mode}{version}.img"
 BOOT_SCRIPT_PATH = "usr/local/sbin/prusalink-boot"
 # Raspberry Pi OS lets the first user run sudo without a password from here
 SUDOERS_NOPASSWD_PATH = "etc/sudoers.d/010_pi-nopasswd"
+SHADOW_PATH = "etc/shadow"
+IMAGE_USER = "jo"
 BOOTFS_MOUNT = "image_bootfs"
 ROOTFS_MOUNT = "image_rootfs"
 KERNEL_NAME = "kernel8.img"
@@ -231,6 +233,28 @@ def require_sudo_password(rootfs):
                    "sudo asks for the password\n")
     os.chown(path, 0, 0)
     os.chmod(path, 0o440)
+
+
+def expire_password(rootfs, username):
+    """Makes the user change the well known default password at the first
+    login, like chage -d 0 does, or sudo would not protect anything.
+    Setting the password with Raspberry Pi Imager cancels it.
+    The start scripts use runuser, su fails for a user with this password"""
+    path = join(rootfs, SHADOW_PATH)
+    with open(path, encoding="utf-8") as file:
+        lines = file.read().splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        fields = line.split(":")
+        if fields[0] == username:
+            # The day of the last password change, 0 means change it now
+            fields[2] = "0"
+            lines[index] = ":".join(fields)
+            break
+    else:
+        raise ValueError(f"There is no user {username} in {path}")
+    # Rewritten in place, the file keeps its owner and permissions
+    with open(path, "w", encoding="utf-8") as file:
+        file.writelines(lines)
 
 
 def mount_image(image_name, expand=False):
@@ -556,6 +580,9 @@ def build_image():
 
     print("Making sudo ask for the password")
     require_sudo_password(ROOTFS_MOUNT)
+
+    print("Making the user change the default password")
+    expire_password(ROOTFS_MOUNT, IMAGE_USER)
 
     print("Adding the start script")
     if args.multi_instance:

@@ -72,4 +72,41 @@ def test_manager_runs_as_the_user():
     start_lines = [line for line in content.splitlines()
                    if "prusalink-manager" in line]
     assert len(start_lines) == 1
-    assert start_lines[0].startswith("su $username -c ")
+    assert start_lines[0].startswith("runuser $username -c ")
+
+
+@pytest.mark.parametrize("script", START_SCRIPTS)
+def test_start_script_does_not_use_su(script):
+    """su refuses the user whose password has expired, PrusaLink would not
+    start until the password was changed"""
+    lines = read_data_file(script).splitlines()
+    assert not [line for line in lines if line.startswith("su ")]
+    assert [line for line in lines if line.startswith("runuser $username")]
+
+
+SHADOW = ("root:*:19000:0:99999:7:::\n"
+          "jo:$6$salt$hash:19500:0:99999:7:::\n"
+          "jonas:$6$salt$hash:19500:0:99999:7:::\n")
+
+
+def test_expire_password(tmp_path):
+    """Only the day of the last change of the user's password becomes 0,
+    like chage -d 0 does"""
+    shadow = tmp_path / image_builder.SHADOW_PATH
+    shadow.parent.mkdir(parents=True)
+    shadow.write_text(SHADOW, encoding="utf-8")
+    shadow.chmod(0o640)
+    image_builder.expire_password(str(tmp_path), "jo")
+    assert shadow.read_text(encoding="utf-8") == SHADOW.replace(
+        "jo:$6$salt$hash:19500:", "jo:$6$salt$hash:0:")
+    assert stat.S_IMODE(os.stat(shadow).st_mode) == 0o640
+
+
+def test_expire_password_unknown_user(tmp_path):
+    """The build fails rather than leave the default password"""
+    shadow = tmp_path / image_builder.SHADOW_PATH
+    shadow.parent.mkdir(parents=True)
+    shadow.write_text(SHADOW, encoding="utf-8")
+    with pytest.raises(ValueError):
+        image_builder.expire_password(str(tmp_path), "pi")
+    assert shadow.read_text(encoding="utf-8") == SHADOW
