@@ -292,7 +292,10 @@ def test_get_usb_printers():
     """Only supported printers with a valid S/N and a path are returned"""
     good = _device(ID_VENDOR_ID="2c99", ID_MODEL_ID="0001",
                    ID_SERIAL_SHORT="CZPX1234X567XK89012",
-                   DEVNAME="/dev/ttyACM0")
+                   DEVNAME="/dev/ttyACM0",
+                   DEVLINKS="/dev/serial/by-path/platform-usb-0:1.2:1.0 "
+                            "/dev/serial/by-id/usb-Prusa-CZPX1234X567XK89012"
+                            "-if00")
     # The ids are taken from the USB variants when they look like "0x..."
     usb_ids = _device(ID_VENDOR_ID="0x2c99", ID_USB_VENDOR_ID="2c99",
                       ID_MODEL_ID="0x0002", ID_USB_MODEL_ID="0002",
@@ -318,6 +321,9 @@ def test_get_usb_printers():
         ("/dev/ttyACM0", "CZPX1234X567XK89012"),
         ("/dev/ttyACM1", "CZPX1234X567XK89013"),
     ]
+    # The link which keeps pointing to the printer after a reconnect
+    assert [p.stable_path for p in printers] == [
+        "/dev/serial/by-id/usb-Prusa-CZPX1234X567XK89012-if00", None]
 
 
 def test_loop_until():
@@ -340,4 +346,5 @@ def test_printer_device():
     """Plain data holder"""
     device = util.PrinterDevice("v", "m", "sn", "/dev/ttyACM0")
     assert (device.vendor_id, device.model_id, device.serial_number,
-            device.path) == ("v", "m", "sn", "/dev/ttyACM0")
+            device.path, device.stable_path) == (
+        "v", "m", "sn", "/dev/ttyACM0", None)

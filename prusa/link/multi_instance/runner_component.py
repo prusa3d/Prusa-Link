@@ -2,7 +2,6 @@
 Sadly stopping cannot be handled here for readability reasons"""
 import logging
 import os
-import shlex
 import subprocess
 from pathlib import Path
 from threading import Thread
@@ -63,11 +62,16 @@ class RunnerComponent:
             pass
         start_command = PRUSALINK_START_PATTERN.format(
             prepend=self.prepend_executables_with,
-            username=self.user_info.pw_name,
             config_path=config_path,
         )
-        log.debug(shlex.split(start_command))
-        subprocess.run(shlex.split(start_command),
+        # The prepend can set environment variables, so a shell runs it
+        if os.geteuid() == 0:
+            # The manager of the old images still runs as root
+            command = ["su", self.user_info.pw_name, "-c", start_command]
+        else:
+            command = ["/bin/sh", "-c", start_command]
+        log.debug(command)
+        subprocess.run(command,
                        check=True,
                        timeout=10,
                        stdin=subprocess.DEVNULL,  # DaemonContext needs

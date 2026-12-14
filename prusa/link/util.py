@@ -33,6 +33,8 @@ from .printer_adapter.structures.model_classes import (
 
 log = logging.getLogger(__name__)
 
+SERIAL_BY_ID_PATH = "/dev/serial/by-id/"
+
 
 def sanitize_api_key(api_key):
     """Strip leading and trailing whitespace from an API key value."""
@@ -242,11 +244,24 @@ class PrinterDevice:
     def __init__(self, vendor_id: str,
                  model_id: str,
                  serial_number: str,
-                 path: str):
+                 path: str,
+                 stable_path: typing.Optional[str] = None):
         self.vendor_id = vendor_id
         self.model_id = model_id
         self.serial_number = serial_number
         self.path = path
+        # The udev link that keeps pointing to this printer after
+        # a reconnect, for example /dev/serial/by-id/usb-..., if there is one
+        self.stable_path = stable_path
+
+
+def get_stable_path(device):
+    """Returns the /dev/serial/by-id/ link of a pyudev device, which the
+    default udev rules make from the serial number, or None"""
+    for link in device.properties.get("DEVLINKS", "").split():
+        if link.startswith(SERIAL_BY_ID_PATH):
+            return link
+    return None
 
 
 def get_usb_printers():
@@ -281,6 +296,7 @@ def get_usb_printers():
             model_id=model_id,
             serial_number=serial_number,
             path=path,
+            stable_path=get_stable_path(device),
         )
         devices.append(device)
     return devices

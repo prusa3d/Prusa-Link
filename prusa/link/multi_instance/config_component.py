@@ -4,31 +4,22 @@ import grp
 import logging
 import os
 import shutil
-import stat
-import subprocess
+from configparser import ConfigParser
 from pathlib import Path
-from time import monotonic, sleep
 from typing import List
 
 from blinker import Signal
 from extendparser import Get
 
 from ..config import Config, FakeArgs, Model
-from ..const import SUPPORTED_PRINTERS
 from ..util import PrinterDevice, ensure_directory, get_usb_printers
 from .const import (
     CONFIG_PATH_PATTERN,
-    CONNECTED_RULE_PATH,
-    CONNECTED_RULE_PATTERN,
-    DEV_PATH,
+    LEGACY_MULTI_INSTANCE_CONFIG_PATH,
     MULTI_INSTANCE_CONFIG_PATH,
     PORT_RANGE_START,
     PRINTER_FOLDER_NAME_PATTERN,
     PRINTER_NAME_PATTERN,
-    PRINTER_SYMLINK_PATTERN,
-    RULE_PATH_PATTERN,
-    RULE_PATTERN,
-    UDEV_SYMLINK_TIMEOUT,
 )
 
 log = logging.getLogger(__name__)
@@ -128,15 +119,45 @@ class MultiInstanceConfig(Get):
             self.write(file)
 
 
+def migrate_legacy_config():
+    """Copies the configuration the manager kept in /etc/prusalink when it
+    ran as root, so the printers keep their numbers, data folders and
+    settings. Does nothing when there is nothing to migrate, or when it has
+    been done already. The old files are left where they were."""
+    if os.path.exists(MULTI_INSTANCE_CONFIG_PATH):
+        return
+    if not os.path.exists(LEGACY_MULTI_INSTANCE_CONFIG_PATH):
+        return
+
+    log.info("Migrating the multi instance configuration from %s",
+             LEGACY_MULTI_INSTANCE_CONFIG_PATH)
+    legacy = ConfigParser(interpolation=None)
+    legacy.read(LEGACY_MULTI_INSTANCE_CONFIG_PATH)
+    for section in legacy.sections():
+        if section == "web":
+            continue
+        try:
+            number = legacy.getint(section, "number")
+            legacy_path = legacy.get(section, "config_path")
+            config_path = CONFIG_PATH_PATTERN.format(number=number)
+            shutil.copyfile(legacy_path, config_path)
+        except Exception:  # pylint: disable=broad-except
+            log.exception("Could not migrate the printer %s", section)
+            continue
+        legacy.set(section, "config_path", config_path)
+
+    # Written last, the migration runs again if anything above crashed
+    with open(MULTI_INSTANCE_CONFIG_PATH, "w", encoding="UTF-8") as file:
+        legacy.write(file)
+
+
 class ConfigComponent:
     """Manages the configuration files and directories"""
 
-    def __init__(self, multi_instance_config, user_info,
-                 prepend_executables_with):
+    def __init__(self, multi_instance_config, user_info):
         # -- create multi instance config --
         self.multi_instance_config = multi_instance_config
         self.user_info = user_info
-        self.prepend_executables_with = prepend_executables_with
 
         self.highest_printer_number = self._get_highest_printer_number()
 
@@ -146,7 +167,6 @@ class ConfigComponent:
         """Oversees the creation of an instance configuration for
         a detected prnter device"""
         try:
-            symlink_path = self._create_udev_rule(printer, printer_number)
             config_path = CONFIG_PATH_PATTERN.format(number=printer_number)
 
             # save multi_instance_config first
@@ -167,7 +187,7 @@ class ConfigComponent:
             # Create printer config
             self._create_printer_config(
                 printer_number=printer_number,
-                serial_port=symlink_path,
+                serial_port=printer.stable_path,
                 data_folder=data_folder,
                 config_path=config_path)
 
@@ -184,16 +204,14 @@ class ConfigComponent:
     def _drop_leftovers(self, printer_number):
         """Removes what remove_printers could not find, because the printer
         was not fully configured (its config file did not exist yet)"""
-        for path in (RULE_PATH_PATTERN.format(number=printer_number),
-                     CONFIG_PATH_PATTERN.format(number=printer_number)):
-            if os.path.exists(path):
-                self.delete_file(path)
+        path = CONFIG_PATH_PATTERN.format(number=printer_number)
+        if os.path.exists(path):
+            self.delete_file(path)
 
         printers = self.multi_instance_config.printers
         printers[:] = [printer for printer in printers
                        if printer.number != printer_number]
         self.multi_instance_config.save()
-        self.refresh_udev_rules()
 
     def remove_all_printers(self):
         """Clears the configuration of all printers"""
@@ -229,6 +247,11 @@ class ConfigComponent:
             log.debug("Found printer: %s", printer.serial_number)
             if self.is_configured(printer.serial_number):
                 continue
+            if printer.stable_path is None:
+                log.warning("Printer %s has no /dev/serial/by-id/ link, "
+                            "cannot tell it apart after a reconnect",
+                            printer.serial_number)
+                continue
 
             printer_number += 1
             log.debug("Configuring: %s", printer.serial_number)
@@ -244,69 +267,6 @@ class ConfigComponent:
             self.config_changed_signal.send()
 
         return configured
-
-    def setup_connected_trigger(self):
-        """Sets up the udev rule that notifies us about the newly
-        connected printers"""
-        self.teardown_connected_trigger()
-
-        rule_lines = []
-        for vendor_id, model_ids in SUPPORTED_PRINTERS.items():
-            for model_id in model_ids:
-                log.info("Adding rule for %s:%s", vendor_id, model_id)
-                rule_lines.append(CONNECTED_RULE_PATTERN.format(
-                    vendor_id=vendor_id,
-                    model_id=model_id,
-                    username=self.user_info.pw_name,
-                    prepend=self.prepend_executables_with,
-                ))
-        contents = "\n".join(rule_lines)
-        log.info("Writing udev rule:\n%s", contents)
-        with open(CONNECTED_RULE_PATH, "w", encoding="UTF-8") as file:
-            file.write(contents)
-        os.chmod(CONNECTED_RULE_PATH,
-                 stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP)
-        self.refresh_udev_rules()
-
-    def teardown_connected_trigger(self):
-        """Removes the udev rule that notifies us about the newly
-        connected printers"""
-        if os.path.exists(CONNECTED_RULE_PATH):
-            os.remove(CONNECTED_RULE_PATH)
-        self.refresh_udev_rules()
-
-    def _create_udev_rule(self, printer: PrinterDevice, printer_number):
-        """
-        Create a udev rule for the specified printer and printer number.
-
-        Args:
-            printer: PrinterDevice object representing a printer.
-            printer_number: An integer representing the printer number.
-
-        Returns:
-            str: The path of the created symlink.
-        """
-        symlink_name = PRINTER_SYMLINK_PATTERN.format(number=printer_number)
-        symlink_path = os.path.join(DEV_PATH, symlink_name)
-        rule = RULE_PATTERN.format(
-            vendor_id=printer.vendor_id,
-            model_id=printer.model_id,
-            serial_number=printer.serial_number,
-            symlink_name=symlink_name,
-        )
-
-        log.debug("Udev rule: %s", printer.serial_number)
-        rule_file_path = RULE_PATH_PATTERN.format(number=printer_number)
-        with open(rule_file_path, "w", encoding="UTF-8") as file:
-            file.write(rule)
-
-        os.chmod(rule_file_path,
-                 stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP)
-
-        self.refresh_udev_rules()
-
-        self.wait_for_symlink(symlink_path)
-        return symlink_path
 
     def _create_printer_config(self,
                                printer_number,
@@ -351,7 +311,7 @@ class ConfigComponent:
         log.debug(str(config_path))
 
     def remove_printers(self, numbers_to_remove: List[int]):
-        """Remove printer configuration files, udev rules,
+        """Remove printer configuration files
         and printer directories according to multi_instance_config.ini
 
         numbers_to_remove: A list of printer numbers to remove"""
@@ -399,27 +359,16 @@ class ConfigComponent:
                     log.debug("Folder %s empty, deleting it too!", data_dir)
                     os.rmdir(data_dir)
 
-            # Delete the printer's configuration file
-            ConfigComponent.delete_file(
-                CONFIG_PATH_PATTERN.format(number=printer.number))
-
-            # Delete the printer's udev rule
-            ConfigComponent.delete_file(
-                RULE_PATH_PATTERN.format(number=printer.number))
+            # Delete the printer's configuration file, a migrated one can
+            # still be in the legacy location
+            ConfigComponent.delete_file(printer.config_path)
 
             # Delete the printer's multi_instance_config.ini entry
             multi_instance_config.printers.remove(printer)
 
         multi_instance_config.save()
 
-        ConfigComponent.refresh_udev_rules()
         self.config_changed_signal.send()
-
-    @staticmethod
-    def refresh_udev_rules():
-        """Tells the udev system to load its rules again"""
-        subprocess.run(['udevadm', 'control', '--reload'], check=True)
-        subprocess.run(['udevadm', 'trigger', '-s', 'tty'], check=True)
 
     @staticmethod
     def delete_file(path):
@@ -438,14 +387,3 @@ class ConfigComponent:
             log.debug("Deleted %s", path)
         except Exception:  # pylint: disable=broad-except
             log.exception("Error deleting %s", path)
-
-    @staticmethod
-    def wait_for_symlink(symlink_path):
-        """Waits for a symlink to appear on the specified path"""
-        time_started = monotonic()
-        while not os.path.islink(symlink_path):
-            sleep(0.5)
-            log.debug("Waiting for symlink: %s", symlink_path)
-            if monotonic() - time_started > UDEV_SYMLINK_TIMEOUT:
-                raise TimeoutError("The expected printer symlinks "
-                                   "didn't appear in tme")

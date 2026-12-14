@@ -4,46 +4,32 @@ import re
 
 DEFAULT_UID = 1000  # Default user UID
 
+# Root creates it for the user at boot, /run is not writable for others
 RUN_DIRECTORY = "/run/prusalink"
 
 MANAGER_PID_PATH = os.path.join(RUN_DIRECTORY, "manager.pid")
 SERVER_PID_PATH = os.path.join(RUN_DIRECTORY, "server.pid")
-# Named pipe for communication from not privileged to the privileged component
+# Message queue to tell the manager to look for newly connected printers
 UDEV_REFRESH_QUEUE_NAME = "/prusalink_mi_udev_refresh"
 WEB_REFRESH_QUEUE_NAME = "/prusalink_mi_web_refresh"
 WEB_COMMAND_QUEUE_NAME = "/prusalink_mi_web_cmd"
 
-# An udev rule to call a script that will tell us a printer has been connected
-CONNECTED_RULE_PATH = "/etc/udev/rules.d/99-prusalink-manager-trigger.rules"
-CONNECTED_RULE_PATTERN = \
-    'SUBSYSTEM=="tty", ATTRS{{idVendor}}=="{vendor_id}", ' \
-    'ATTRS{{idProduct}}=="{model_id}", ' \
-    'RUN+="/bin/su {username} -c \\"{prepend}prusalink-manager rescan\\""'
-
 VALID_SN_REGEX = re.compile(r"^(?P<sn>^CZPX\d{4}X\d{3}X.\d{5})$")
 
-MULTI_INSTANCE_CONFIG_PATH = "/etc/prusalink/multi_instance.ini"
+# The manager runs as the user, so its configuration belongs to the user
+MULTI_INSTANCE_DIRECTORY = "/var/lib/prusalink"
+MULTI_INSTANCE_CONFIG_PATH = os.path.join(MULTI_INSTANCE_DIRECTORY,
+                                          "multi_instance.ini")
+CONFIG_PATH_PATTERN = os.path.join(MULTI_INSTANCE_DIRECTORY,
+                                   "prusalink{number}.ini")
+
+# Where the manager running as root kept its configuration
+LEGACY_MULTI_INSTANCE_CONFIG_PATH = "/etc/prusalink/multi_instance.ini"
 
 PRINTER_NAME_PATTERN = "printer{printer_number}"
 PRINTER_FOLDER_NAME_PATTERN = "PrusaLink{number}"
 
-CONFIG_PATH_PATTERN = "/etc/prusalink/prusalink{number}.ini"
-
-DEV_PATH = "/dev/"
-PRINTER_SYMLINK_PATTERN = "ttyPRINTER{number}"
-
-RULE_PATH_PATTERN = "/etc/udev/rules.d/99-printer{number}.rules"
-RULE_PATTERN = 'SUBSYSTEM=="tty", ' \
-               'ATTRS{{idVendor}}=="{vendor_id}", ' \
-               'ATTRS{{idProduct}}=="{model_id}", ' \
-               'ATTRS{{serial}}=="{serial_number}", ' \
-               'SYMLINK+="{symlink_name}"'
-
-PRUSALINK_START_PATTERN = \
-    'su {username} -c "{prepend}prusalink -i -c {config_path} start"'
-
-# How long to wait for the printer symlink to appear in devices
-UDEV_SYMLINK_TIMEOUT = 30  # seconds
+PRUSALINK_START_PATTERN = "{prepend}prusalink -i -c {config_path} start"
 
 # The port of the main site
 # This plus one, so 8081 will be the port of the first PrusaLink instance

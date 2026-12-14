@@ -8,6 +8,10 @@ from unittest.mock import patch
 import pytest
 
 from image_builder import image_builder  # type:ignore
+from prusa.link.multi_instance.const import (  # type:ignore
+    MULTI_INSTANCE_DIRECTORY,
+    RUN_DIRECTORY,
+)
 
 START_SCRIPTS = ("prusalink-start-script.sh", "manager-start-script.sh")
 
@@ -39,3 +43,16 @@ def test_start_script_runs_root_owned_boot_script(script):
     content = read_data_file(script)
     assert f"\n/{image_builder.BOOT_SCRIPT_PATH}\n" in content
     assert ".local/bin/prusalink-boot" not in content
+
+
+def test_manager_runs_as_the_user():
+    """Root only prepares the directories, the manager from the user's home
+    runs as the user"""
+    content = read_data_file("manager-start-script.sh")
+    assert ('install -d -o "$username" -g "$group" -m 755 '
+            f"{RUN_DIRECTORY} {MULTI_INSTANCE_DIRECTORY}") in content
+    assert "PYTHONPATH" not in content
+    start_lines = [line for line in content.splitlines()
+                   if "prusalink-manager" in line]
+    assert len(start_lines) == 1
+    assert start_lines[0].startswith("su $username -c ")
