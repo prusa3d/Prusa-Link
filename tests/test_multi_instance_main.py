@@ -274,7 +274,7 @@ def test_main_dispatches(argv, called, prepared):
             module.RUN_DIRECTORY, module.MULTI_INSTANCE_DIRECTORY}
         assert all(call.kwargs["chown_username"] == "pi"
                    for call in ensure.call_args_list)
-        migrate.assert_called_once_with()
+        migrate.assert_called_once_with(USER)
     else:
         ensure.assert_not_called()
         migrate.assert_not_called()

@@ -118,9 +118,38 @@ def test_stop_before_run(controller):
 
 
 def test_remove_all_printers(controller):
-    """Passed to the config component"""
+    """Passed to the config component, the old udev rules of the printers
+    are not needed then"""
     controller.remove_all_printers()
     controller.mocks.config.remove_all_printers.assert_called_once_with()
+    controller.mocks.config.remove_legacy_udev_rules.assert_called_once_with()
+
+
+def test_run_moves_away_from_legacy_rules_first(controller):
+    """The instances start with the new ports, after the old rules
+    are gone"""
+    calls = []
+    mocks = controller.mocks
+    mocks.config.configure_new.return_value = []
+    mocks.config.update_legacy_ports.side_effect = \
+        lambda: calls.append("ports")
+    mocks.config.remove_legacy_udev_rules.side_effect = \
+        lambda: calls.append("rules")
+    mocks.runner.start_configured.side_effect = \
+        lambda: calls.append("start")
+    controller.run()
+    assert calls == ["ports", "rules", "start"]
+
+
+def test_run_survives_legacy_failure(controller, caplog):
+    """The instances start even when moving away from the old rules
+    fails"""
+    mocks = controller.mocks
+    mocks.config.configure_new.return_value = []
+    mocks.config.update_legacy_ports.side_effect = OSError("boom")
+    controller.run()
+    mocks.runner.start_configured.assert_called_once_with()
+    assert "Moving away from the old udev rules failed" in caplog.text
 
 
 def test_config_changed_notifies_the_web(controller):

@@ -43,6 +43,12 @@ class Controller:
 
     def run(self):
         """Starts the controller"""
+        # The instances start with the new ports, the old rules can go then
+        try:
+            self.config_component.update_legacy_ports()
+            self.config_component.remove_legacy_udev_rules()
+        except Exception:  # pylint: disable=broad-except
+            log.exception("Moving away from the old udev rules failed")
         self.runner_component.start_configured()
         self.ipc_consumer.start()
 
@@ -91,6 +97,7 @@ class Controller:
     def remove_all_printers(self):
         """Removes all printers from the config"""
         self.config_component.remove_all_printers()
+        self.config_component.remove_legacy_udev_rules()
 
     def config_changed(self, *_):
         """A callback handler for when the config changes"""

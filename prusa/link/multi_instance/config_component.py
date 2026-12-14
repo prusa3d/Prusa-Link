@@ -16,6 +16,10 @@ from ..util import PrinterDevice, ensure_directory, get_usb_printers
 from .const import (
     CONFIG_PATH_PATTERN,
     LEGACY_MULTI_INSTANCE_CONFIG_PATH,
+    LEGACY_PORT_PATTERN,
+    LEGACY_PRINTER_RULE_REGEX,
+    LEGACY_TRIGGER_RULE_PATH,
+    LEGACY_UDEV_RULES_DIRECTORY,
     MULTI_INSTANCE_CONFIG_PATH,
     PORT_RANGE_START,
     PRINTER_FOLDER_NAME_PATTERN,
@@ -119,7 +123,15 @@ class MultiInstanceConfig(Get):
             self.write(file)
 
 
-def migrate_legacy_config():
+def give_to_user(path, user_info):
+    """Makes the user the owner of a file root made for them, so the
+    manager can change it when it runs as the user. Only root can do it"""
+    if os.geteuid() != 0:
+        return
+    os.chown(path, user_info.pw_uid, user_info.pw_gid)
+
+
+def migrate_legacy_config(user_info):
     """Copies the configuration the manager kept in /etc/prusalink when it
     ran as root, so the printers keep their numbers, data folders and
     settings. Does nothing when there is nothing to migrate, or when it has
@@ -141,6 +153,7 @@ def migrate_legacy_config():
             legacy_path = legacy.get(section, "config_path")
             config_path = CONFIG_PATH_PATTERN.format(number=number)
             shutil.copyfile(legacy_path, config_path)
+            give_to_user(config_path, user_info)
         except Exception:  # pylint: disable=broad-except
             log.exception("Could not migrate the printer %s", section)
             continue
@@ -149,6 +162,7 @@ def migrate_legacy_config():
     # Written last, the migration runs again if anything above crashed
     with open(MULTI_INSTANCE_CONFIG_PATH, "w", encoding="UTF-8") as file:
         legacy.write(file)
+    give_to_user(MULTI_INSTANCE_CONFIG_PATH, user_info)
 
 
 class ConfigComponent:
@@ -246,6 +260,7 @@ class ConfigComponent:
         for printer in get_usb_printers():
             log.debug("Found printer: %s", printer.serial_number)
             if self.is_configured(printer.serial_number):
+                self._update_legacy_port(printer)
                 continue
             if printer.stable_path is None:
                 log.warning("Printer %s has no /dev/serial/by-id/ link, "
@@ -267,6 +282,72 @@ class ConfigComponent:
             self.config_changed_signal.send()
 
         return configured
+
+    def update_legacy_ports(self):
+        """Moves the connected printers migrated from /etc/prusalink to
+        their /dev/serial/by-id/ links"""
+        for printer in get_usb_printers():
+            if self.is_configured(printer.serial_number):
+                self._update_legacy_port(printer)
+
+    def _update_legacy_port(self, device: PrinterDevice):
+        """A printer migrated from /etc/prusalink is reached by the link
+        an old udev rule makes, this moves it to its /dev/serial/by-id/
+        link. A running instance keeps the old port until it restarts"""
+        if device.stable_path is None:
+            return
+        for printer in self.multi_instance_config.printers:
+            if printer.serial_number != device.serial_number:
+                continue
+            try:
+                config = ConfigParser(interpolation=None)
+                config.read(printer.config_path)
+                legacy_port = LEGACY_PORT_PATTERN.format(number=printer.number)
+                if config.get("printer", "port", fallback=None) \
+                        != legacy_port:
+                    return
+                log.info("Printer %s moves from %s to %s", printer.number,
+                         legacy_port, device.stable_path)
+                config.set("printer", "port", device.stable_path)
+                with open(printer.config_path, "w", encoding="UTF-8") as file:
+                    config.write(file)
+            except Exception:  # pylint: disable=broad-except
+                log.exception("Could not change the port of printer %s",
+                              printer.number)
+            return
+
+    def remove_legacy_udev_rules(self):
+        """Removes the udev rules made by the manager which ran as root,
+        except for the printers still reached by the link their rule makes.
+        Only root can do it, the rules do no harm otherwise"""
+        if os.geteuid() != 0:
+            return
+        if os.path.exists(LEGACY_TRIGGER_RULE_PATH):
+            self.delete_file(LEGACY_TRIGGER_RULE_PATH)
+        if not os.path.isdir(LEGACY_UDEV_RULES_DIRECTORY):
+            return
+
+        used_ports = set()
+        # Read again, removing printers does not update the one in memory
+        for printer in MultiInstanceConfig().printers:
+            config = ConfigParser(interpolation=None)
+            try:
+                config.read(printer.config_path)
+            except Exception:  # pylint: disable=broad-except
+                log.exception("Keeping the udev rules, cannot tell which "
+                              "port printer %s uses", printer.number)
+                return
+            used_ports.add(config.get("printer", "port", fallback=None))
+
+        for file_name in os.listdir(LEGACY_UDEV_RULES_DIRECTORY):
+            match = LEGACY_PRINTER_RULE_REGEX.match(file_name)
+            if match is None:
+                continue
+            number = int(match.group("number"))
+            if LEGACY_PORT_PATTERN.format(number=number) in used_ports:
+                continue
+            self.delete_file(os.path.join(LEGACY_UDEV_RULES_DIRECTORY,
+                                          file_name))
 
     def _create_printer_config(self,
                                printer_number,

@@ -295,7 +295,7 @@ def main():
         ensure_directory(RUN_DIRECTORY, chown_username=safe_username)
         ensure_directory(MULTI_INSTANCE_DIRECTORY,
                          chown_username=safe_username)
-        migrate_legacy_config()
+        migrate_legacy_config(user_info)
 
     if args.command == "start":
         start(user_info, prepend_executables_with)

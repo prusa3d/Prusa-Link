@@ -1,5 +1,6 @@
 """Tests of the multi instance configuration, over a temporary directory"""
 import os
+from configparser import ConfigParser
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -17,6 +18,9 @@ from prusa.link.util import PrinterDevice  # type:ignore
 
 # pylint: disable=redefined-outer-name,protected-access,unused-argument
 
+# The user the migrated files belong to
+USER = SimpleNamespace(pw_uid=1000, pw_gid=1000)
+
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
@@ -24,8 +28,12 @@ def env(tmp_path, monkeypatch):
     etc = tmp_path / "var_lib"
     legacy = tmp_path / "etc"
     home = tmp_path / "home"
-    for directory in (etc, legacy, home):
+    rules = tmp_path / "rules.d"
+    for directory in (etc, legacy, home, rules):
         directory.mkdir()
+    monkeypatch.setattr(module, "LEGACY_UDEV_RULES_DIRECTORY", str(rules))
+    monkeypatch.setattr(module, "LEGACY_TRIGGER_RULE_PATH",
+                        str(rules / "99-prusalink-manager-trigger.rules"))
     monkeypatch.setattr(module, "MULTI_INSTANCE_CONFIG_PATH",
                         str(etc / "multi_instance.ini"))
     monkeypatch.setattr(module, "CONFIG_PATH_PATTERN",
@@ -35,7 +43,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "ensure_directory",
                         lambda directory, _user=None: os.makedirs(
                             directory, exist_ok=True))
-    return SimpleNamespace(etc=etc, legacy=legacy, home=home, tmp=tmp_path)
+    return SimpleNamespace(etc=etc, legacy=legacy, home=home, rules=rules,
+                           tmp=tmp_path)
 
 
 @pytest.fixture
@@ -296,7 +305,7 @@ def test_migrate_legacy_config(env):
     """The printers keep their numbers, serial numbers and configuration,
     the old files stay"""
     write_legacy(env)
-    module.migrate_legacy_config()
+    module.migrate_legacy_config(USER)
     config = MultiInstanceConfig()
     assert [(p.number, p.serial_number, p.config_path)
             for p in config.printers] == [
@@ -313,14 +322,14 @@ def test_migrate_legacy_config_only_once(env):
     """The existing configuration is never overwritten"""
     write_legacy(env)
     (env.etc / "multi_instance.ini").write_text("[web]\n")
-    module.migrate_legacy_config()
+    module.migrate_legacy_config(USER)
     assert (env.etc / "multi_instance.ini").read_text() == "[web]\n"
     assert not (env.etc / "prusalink1.ini").exists()
 
 
 def test_migrate_without_legacy_config(env):
     """Nothing to migrate on a new installation"""
-    module.migrate_legacy_config()
+    module.migrate_legacy_config(USER)
     assert not (env.etc / "multi_instance.ini").exists()
 
 
@@ -328,6 +337,160 @@ def test_migrate_skips_broken_printer(env, caplog):
     """A printer whose config cannot be copied does not stop the others"""
     write_legacy(env)
     (env.legacy / "prusalink1.ini").unlink()
-    module.migrate_legacy_config()
+    module.migrate_legacy_config(USER)
     assert [p.number for p in MultiInstanceConfig().printers] == [2]
     assert "printer1" in caplog.text
+
+
+@pytest.mark.parametrize(("euid", "chowned"), [(0, True), (1000, False)])
+def test_migrated_files_belong_to_the_user(env, euid, chowned):
+    """Root migrating on an old image gives the files to the user, so the
+    manager running as the user can change them later"""
+    write_legacy(env)
+    with patch.object(module.os, "geteuid", return_value=euid), \
+            patch.object(module.os, "chown") as chown:
+        module.migrate_legacy_config(USER)
+    expected = [((str(env.etc / f"prusalink{number}.ini"), 1000, 1000),)
+                for number in (1, 2)]
+    expected.append(((str(env.etc / "multi_instance.ini"), 1000, 1000),))
+    if chowned:
+        assert [call.args for call in chown.call_args_list] \
+            == [args for (args,) in expected]
+    else:
+        chown.assert_not_called()
+
+
+# --- moving away from the udev rules of the manager which ran as root ---
+
+def migrated(env, component, number=1, port=None):
+    """A printer migrated from /etc/prusalink, reached by its old link"""
+    if port is None:
+        port = f"/dev/ttyPRINTER{number}"
+    config_path = env.etc / f"prusalink{number}.ini"
+    config_path.write_text(f"[printer]\nport = {port}\nmodel = MK3S\n"
+                           "[http]\nport = 8081\n")
+    component.multi_instance_config.add(
+        printer_number=number, serial_number=f"SN{number}",
+        config_path=str(config_path))
+    component.multi_instance_config.save()
+    return config_path
+
+
+def read_port(config_path):
+    """The serial port of the printer config"""
+    config = ConfigParser(interpolation=None)
+    config.read(config_path)
+    return config.get("printer", "port")
+
+
+def test_update_legacy_ports(component, env):
+    """A connected migrated printer is moved to its by-id link, the rest
+    of its config stays"""
+    config_path = migrated(env, component)
+    other_path = migrated(env, component, number=2)
+    with patch.object(module, "get_usb_printers",
+                      return_value=[printer("SN1"), printer("UNKNOWN")]):
+        component.update_legacy_ports()
+    assert read_port(config_path) == "/dev/serial/by-id/usb-Prusa-SN1-if00"
+    assert "model = MK3S" in config_path.read_text()
+    assert "port = 8081" in config_path.read_text()
+    # Not connected, its by-id link is not known
+    assert read_port(other_path) == "/dev/ttyPRINTER2"
+
+
+@pytest.mark.parametrize("port", ["/dev/ttyACM0", "/dev/ttyPRINTER2"])
+def test_update_legacy_ports_keeps_other_ports(component, env, port):
+    """Only the link of the old rule for this printer is replaced"""
+    config_path = migrated(env, component, port=port)
+    with patch.object(module, "get_usb_printers",
+                      return_value=[printer("SN1")]):
+        component.update_legacy_ports()
+    assert read_port(config_path) == port
+
+
+def test_update_legacy_ports_without_stable_path(component, env):
+    """Without the by-id link the old one stays"""
+    config_path = migrated(env, component)
+    with patch.object(module, "get_usb_printers",
+                      return_value=[printer("SN1", stable_path=None)]):
+        component.update_legacy_ports()
+    assert read_port(config_path) == "/dev/ttyPRINTER1"
+
+
+def test_update_legacy_port_failure_is_logged(component, env, caplog):
+    """A config which cannot be written does not stop the manager"""
+    migrated(env, component)
+    with patch.object(module, "get_usb_printers",
+                      return_value=[printer("SN1")]), \
+            patch.object(module.ConfigParser, "write",
+                         side_effect=OSError("read only")):
+        component.update_legacy_ports()
+    assert "Could not change the port of printer 1" in caplog.text
+
+
+def test_configure_new_updates_legacy_port(component, env):
+    """A migrated printer connected later is moved too, not configured
+    again"""
+    config_path = migrated(env, component)
+    component.highest_printer_number = 1
+    with patch.object(module, "get_usb_printers",
+                      return_value=[printer("SN1")]):
+        assert component.configure_new() == []
+    assert read_port(config_path) == "/dev/serial/by-id/usb-Prusa-SN1-if00"
+
+
+def write_rules(env, numbers=(1, 2, 3)):
+    """The rules the manager made when it ran as root"""
+    (env.rules / "99-prusalink-manager-trigger.rules").write_text("x")
+    (env.rules / "99-other.rules").write_text("x")
+    for number in numbers:
+        (env.rules / f"99-printer{number}.rules").write_text("x")
+
+
+def test_remove_legacy_udev_rules(component, env):
+    """The trigger rule goes, the printer rules go unless a printer still
+    uses the link they make, other rules stay"""
+    migrated(env, component, number=1, port="/dev/serial/by-id/usb-SN1")
+    migrated(env, component, number=2)
+    write_rules(env)
+    with patch.object(module.os, "geteuid", return_value=0):
+        component.remove_legacy_udev_rules()
+    assert sorted(os.listdir(env.rules)) == [
+        "99-other.rules", "99-printer2.rules"]
+
+
+def test_remove_legacy_udev_rules_after_clean(component, env):
+    """With all the printers removed all their rules go"""
+    migrated(env, component, number=1)
+    write_rules(env, numbers=(1,))
+    component.remove_all_printers()
+    with patch.object(module.os, "geteuid", return_value=0):
+        component.remove_legacy_udev_rules()
+    assert os.listdir(env.rules) == ["99-other.rules"]
+
+
+def test_remove_legacy_udev_rules_needs_root(component, env):
+    """The user cannot remove them, the rules are left alone"""
+    write_rules(env)
+    with patch.object(module.os, "geteuid", return_value=1000):
+        component.remove_legacy_udev_rules()
+    assert len(os.listdir(env.rules)) == 5
+
+
+def test_remove_legacy_udev_rules_without_directory(component, env):
+    """A system without udev rules is fine"""
+    env.rules.rmdir()
+    with patch.object(module.os, "geteuid", return_value=0):
+        component.remove_legacy_udev_rules()
+
+
+def test_remove_legacy_udev_rules_unreadable_config(component, env, caplog):
+    """When the port of a printer is not known, its rule could be needed,
+    the printer rules stay"""
+    migrated(env, component).write_text("no section header\n")
+    write_rules(env, numbers=(1,))
+    with patch.object(module.os, "geteuid", return_value=0):
+        component.remove_legacy_udev_rules()
+    assert sorted(os.listdir(env.rules)) == [
+        "99-other.rules", "99-printer1.rules"]
+    assert "Keeping the udev rules" in caplog.text
