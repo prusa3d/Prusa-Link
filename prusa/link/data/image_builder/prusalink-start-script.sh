@@ -28,4 +28,5 @@ message "/dev/ttyAMA0" "Starting PrusaLink";
 /usr/local/sbin/prusalink-boot
 rm -f /home/$username/prusalink.pid
 export PYTHONOPTIMIZE=2
-su $username -c "/home/$username/.local/bin/prusalink -i start"
+# Not su, it refuses the user until they change the expired password
+runuser $username -c "/home/$username/.local/bin/prusalink -i start"

@@ -81,6 +81,8 @@ def test_manager_runs_the_controller(pid_file):
             patch.object(module, "Controller") as controller:
         manager = module.Manager(USER, "sudo")
     context.assert_called_once()
+    # The configs it writes must not be writable for others
+    assert context.call_args.kwargs["umask"] == 0o022
     context.return_value.__enter__.assert_called_once()
     controller.assert_called_once_with(user_info=USER,
                                        prepend_executables_with="sudo")
@@ -245,13 +247,15 @@ def test_rescan_without_the_manager():
 
 # --- main ---
 
-@pytest.mark.parametrize(("argv", "called"), [
-    (["start"], "start"),
-    (["stop"], "stop"),
-    (["clean"], "clean"),
-    (["rescan"], "rescan"),
+@pytest.mark.parametrize(("argv", "called", "prepared"), [
+    (["start"], "start", True),
+    # Only stops the processes, the directories need not be there
+    (["stop"], "stop", False),
+    (["clean"], "clean", True),
+    # Only sends a message, the old images run it from udev as the user
+    (["rescan"], "rescan", False),
 ])
-def test_main_dispatches(argv, called):
+def test_main_dispatches(argv, called, prepared):
     """The command is run after the environment is prepared"""
     names = ("start", "stop", "clean", "rescan")
     with patch.object(sys, "argv", ["prusalink-manager", "-p", "sudo"]
@@ -261,10 +265,19 @@ def test_main_dispatches(argv, called):
             patch.object(module, "get_username", return_value="pi"), \
             patch.object(module.pwd, "getpwnam", return_value=USER), \
             patch.object(module, "ensure_directory") as ensure, \
+            patch.object(module, "migrate_legacy_config") as migrate, \
             patch.multiple(module, **{name: MagicMock() for name in names}):
         module.main()
         mocks = {name: getattr(module, name) for name in names}
-    assert ensure.call_count == 2
+    if prepared:
+        assert {call.args[0] for call in ensure.call_args_list} == {
+            module.RUN_DIRECTORY, module.MULTI_INSTANCE_DIRECTORY}
+        assert all(call.kwargs["chown_username"] == "pi"
+                   for call in ensure.call_args_list)
+        migrate.assert_called_once_with(USER)
+    else:
+        ensure.assert_not_called()
+        migrate.assert_not_called()
     assert mocks[called].called
     assert sum(mock.called for mock in mocks.values()) == 1
 
@@ -278,7 +291,8 @@ def test_main_log_level_and_help(flag, level, capsys):
             patch.object(module, "SysLogHandler"), \
             patch.object(module, "get_username", return_value="pi"), \
             patch.object(module.pwd, "getpwnam", return_value=USER), \
-            patch.object(module, "ensure_directory"):
+            patch.object(module, "ensure_directory"), \
+            patch.object(module, "migrate_legacy_config"):
         module.main()
     assert basic.call_args.kwargs["level"] == level
     assert "Multi-instance suite" in capsys.readouterr().out

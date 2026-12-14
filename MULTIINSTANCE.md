@@ -13,11 +13,14 @@ these differences:
    printers by the udev device detection of Linux, which does not see them.
 2. Cameras connect to the first instance only. To use a camera with each
    printer, move their configuration by hand (see [Cameras](#cameras)).
-3. The instance manager runs as root, its web interface runs under the user
-   account.
+3. The instance manager, its web interface and the instances run under the
+   user account. Root only prepares the directories at boot.
 
-Each instance has its own configuration file `/etc/prusalink/prusalink<N>.ini`
-and its own data directory `/home/<username>/PrusaLink<N>`, where `<N>` is the
+Each printer is recognized by its serial number and reached through its
+`/dev/serial/by-id/` link, which keeps pointing to it after a reconnect.
+
+Each instance has its own configuration file
+`/var/lib/prusalink/prusalink<N>.ini` and its own data directory `/home/<username>/PrusaLink<N>`, where `<N>` is the
 number of the printer. The data directory holds the printer settings
 (`prusa_printer_settings.ini`) and the working files of the instance, such as
 its PID file and the power panic file.
@@ -31,7 +34,7 @@ Assigning cameras to instances is a manual process for now:
 2. Open the web interface of the first instance and save every camera under
    Cameras. This creates a configuration section for each camera in
    `prusa_printer_settings.ini` of the first instance.
-3. Over SSH, open `/etc/prusalink/prusalink1.ini`.
+3. Over SSH, open `/var/lib/prusalink/prusalink1.ini`.
 4. Turn off the camera auto-detection of the first instance by adding this
    section to the file:
     ```ini
@@ -53,8 +56,21 @@ Assigning cameras to instances is a manual process for now:
 ## Running the manager
 
 To run PrusaLink in the multi-instance mode, run `prusalink-manager start` as
-root. Other options set the user that runs the instances and the web
-interface and stores their data; the default is the user with UID 1000.
+the user that runs the instances and stores their data. The directories
+`/run/prusalink` and `/var/lib/prusalink` have to exist and belong to that
+user; the image makes them at boot. Without the image, make them as root
+(again after every reboot for `/run/prusalink`):
+
+```sh
+install -d -o <username> -g <group> -m 755 /run/prusalink /var/lib/prusalink
+```
+
+The manager starts the instances by running `prusalink` from `PATH`, or from
+the directory given by `-p`, such as `-p /home/<username>/.local/bin/`.
+
+The manager of the images before 1.0.0 ran as root and kept its configuration
+in `/etc/prusalink`. It is copied to `/var/lib/prusalink` on the first start,
+the old files stay where they were.
 
 The help output of `prusalink-manager --help`:
 
@@ -68,10 +84,8 @@ Multi-instance suite for PrusaLink
 positional arguments:
   {start,stop,clean,rescan}
                         Available commands
-    start               Start the instance managing daemon (needs root
-                        privileges)
-    stop                Stop any manager daemon running (needs root
-                        privileges)
+    start               Start the instance managing daemon
+    stop                Stop any manager daemon running
     clean               Danger! cleans all PrusaLink multi-instance
                         configuration
     rescan              Notify the daemon a printer has been connected

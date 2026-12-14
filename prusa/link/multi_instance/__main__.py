@@ -17,11 +17,11 @@ from ..__main__ import check_process
 from ..__main__ import stop as stop_process
 from ..config import LOG_FORMAT_SYSLOG, Config, FakeArgs
 from ..util import ensure_directory
-from .config_component import MultiInstanceConfig
+from .config_component import MultiInstanceConfig, migrate_legacy_config
 from .const import (
     DEFAULT_UID,
     MANAGER_PID_PATH,
-    MULTI_INSTANCE_CONFIG_PATH,
+    MULTI_INSTANCE_DIRECTORY,
     RUN_DIRECTORY,
     SERVER_PID_PATH,
     UDEV_REFRESH_QUEUE_NAME,
@@ -85,6 +85,8 @@ class Manager:
             files_preserve=get_logger_file_descriptors(),
             signal_map={signal.SIGTERM: self._sigterm_handler},
             detach_process=True,
+            # Not the default 0, the configs must not be writable for others
+            umask=0o022,
         )
 
         with context:
@@ -248,11 +250,11 @@ def main():
     # Create a subparser for the start_daemon command
     subparsers.add_parser(
         "start",
-        help="Start the instance managing daemon (needs root privileges)")
+        help="Start the instance managing daemon")
 
     subparsers.add_parser(
         "stop",
-        help="Stop any manager daemon running (needs root privileges)")
+        help="Stop any manager daemon running")
 
     subparsers.add_parser(
         "clean",
@@ -277,12 +279,23 @@ def main():
         handlers=[SysLogHandler(address='/dev/log')],
     )
 
+    if args.command == "rescan":
+        # Udev of the old images runs this as the user, it only sends
+        # a message to the manager
+        rescan()
+        return
+
     safe_username = get_username(args.username)
     user_info = pwd.getpwnam(safe_username)
     prepend_executables_with = args.prepend_executables_with or ""
 
-    ensure_directory(RUN_DIRECTORY, chown_username=safe_username)
-    ensure_directory(Path(MULTI_INSTANCE_CONFIG_PATH).parent)
+    if args.command in ("start", "clean"):
+        # The directories are made for the user by root at boot, unless the
+        # manager runs as root itself
+        ensure_directory(RUN_DIRECTORY, chown_username=safe_username)
+        ensure_directory(MULTI_INSTANCE_DIRECTORY,
+                         chown_username=safe_username)
+        migrate_legacy_config(user_info)
 
     if args.command == "start":
         start(user_info, prepend_executables_with)
@@ -290,7 +303,5 @@ def main():
         stop()
     elif args.command == "clean":
         clean(user_info, prepend_executables_with)
-    elif args.command == "rescan":
-        rescan()
     else:
         parser.print_help()

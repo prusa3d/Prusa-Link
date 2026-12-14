@@ -21,12 +21,15 @@ if [ $? -eq 0 ] && [ -n "$wifi_nic_name" ]; then
 fi
 
 username=$(id -nu 1000)
-user_site=$(su $username -c "python -m site --user-site")
+group=$(id -ng 1000)
 
 set_up_port "/dev/ttyAMA0"
 message "/dev/ttyAMA0" "Starting PrusaLink";
 
 /usr/local/sbin/prusalink-boot
+# The manager runs as the user, root only makes the directories it needs
+install -d -o "$username" -g "$group" -m 755 /run/prusalink /var/lib/prusalink
 rm -f /run/prusalink/manager.pid
 export PYTHONOPTIMIZE=2
-PYTHONPATH=$user_site /home/$username/.local/bin/prusalink-manager -p "PYTHONPATH=$user_site /home/$username/.local/bin/" start
+# Not su, it refuses the user until they change the expired password
+runuser $username -c "/home/$username/.local/bin/prusalink-manager -p /home/$username/.local/bin/ start"
