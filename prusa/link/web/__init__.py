@@ -14,6 +14,7 @@ from .link_info import link_info
 log = logging.getLogger(__name__)
 
 __import__('errors', globals=globals(), level=1)
+__import__('lib.csrf', globals=globals(), level=1)
 __import__('main', globals=globals(), level=1)
 __import__('wizard', globals=globals(), level=1)
 __import__('files', globals=globals(), level=1)
