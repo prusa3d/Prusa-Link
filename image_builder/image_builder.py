@@ -55,6 +55,8 @@ SHRUNK_IMAGE_NAME = "shrunk_image.img"
 OUTPUT_IMAGE_PATTERN = "prusalink{mode}{version}.img"
 # Relative to the root file system, the start scripts run it from there
 BOOT_SCRIPT_PATH = "usr/local/sbin/prusalink-boot"
+# Raspberry Pi OS lets the first user run sudo without a password from here
+SUDOERS_NOPASSWD_PATH = "etc/sudoers.d/010_pi-nopasswd"
 BOOTFS_MOUNT = "image_bootfs"
 ROOTFS_MOUNT = "image_rootfs"
 KERNEL_NAME = "kernel8.img"
@@ -217,6 +219,18 @@ def install_boot_script(rootfs):
     copyfile(join(BUILDER_DATA_PATH, "prusalink-boot"), path)
     os.chown(path, 0, 0)
     os.chmod(path, 0o755)
+
+
+def require_sudo_password(rootfs):
+    """Makes sudo ask for the user's password, so whoever gets to run code as
+    the user, which PrusaLink runs as, does not get root with it.
+    The file stays, the user renaming tools of Raspberry Pi OS edit it"""
+    path = join(rootfs, SUDOERS_NOPASSWD_PATH)
+    with open(path, "w", encoding="utf-8") as file:
+        file.write("# Removed by the PrusaLink image builder, "
+                   "sudo asks for the password\n")
+    os.chown(path, 0, 0)
+    os.chmod(path, 0o440)
 
 
 def mount_image(image_name, expand=False):
@@ -539,6 +553,9 @@ def build_image():
 
     print("Installing the boot script")
     install_boot_script(ROOTFS_MOUNT)
+
+    print("Making sudo ask for the password")
+    require_sudo_password(ROOTFS_MOUNT)
 
     print("Adding the start script")
     if args.multi_instance:

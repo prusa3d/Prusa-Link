@@ -52,6 +52,9 @@ username: jo
 password: raspberry
 ```
 
+`sudo` asks for the password of the user, the image does not allow it
+without one.
+
 ### Configuring PrusaLink on the SD card
 
 To configure PrusaLink on an SD card made from our image, put your

@@ -45,6 +45,23 @@ def test_start_script_runs_root_owned_boot_script(script):
     assert ".local/bin/prusalink-boot" not in content
 
 
+def test_require_sudo_password(tmp_path):
+    """The rule letting the user run sudo without a password is replaced by
+    a comment, the file stays for the user renaming tools"""
+    sudoers = tmp_path / image_builder.SUDOERS_NOPASSWD_PATH
+    sudoers.parent.mkdir(parents=True)
+    sudoers.write_text("jo ALL=(ALL) NOPASSWD: ALL\n", encoding="utf-8")
+    with patch("image_builder.image_builder.os.chown") as chown:
+        image_builder.require_sudo_password(str(tmp_path))
+
+    content = sudoers.read_text(encoding="utf-8")
+    assert all(line.startswith("# ") for line in content.splitlines())
+    assert "NOPASSWD" not in content
+    # sudo ignores the files others can write to
+    assert stat.S_IMODE(os.stat(sudoers).st_mode) == 0o440
+    chown.assert_called_once_with(str(sudoers), 0, 0)
+
+
 def test_manager_runs_as_the_user():
     """Root only prepares the directories, the manager from the user's home
     runs as the user"""
