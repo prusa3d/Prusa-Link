@@ -65,7 +65,11 @@ class IPUpdater(ThreadedUpdatable):
         """
         if ip is None:
             return
-        nics = pyw.interfaces()
+        try:
+            nics = pyw.interfaces()
+        except pyric.error:
+            log.warning("Failed listing the network interfaces")
+            return
 
         is_wireless = False
         mac = None
@@ -83,16 +87,16 @@ class IPUpdater(ThreadedUpdatable):
             is_wireless = pyw.iswireless(nic)
             if not is_wireless:
                 continue
-            card = pyw.getcard(nic)
+            # Some drivers (WEXT only dongles) do not support nl80211,
+            # the SSID is then not available, but the rest still is.
             try:
+                card = pyw.getcard(nic)
                 card_info = pyw.link(card)
             except pyric.error:
                 continue
-            else:
-                if card_info is None:
-                    continue
-            ssid_bytes = card_info["ssid"]
-            ssid = ssid_bytes.decode()
+            if card_info is None or "ssid" not in card_info:
+                continue
+            ssid = card_info["ssid"].decode()
 
         self.data.ssid = ssid
         self.data.is_wireless = is_wireless
