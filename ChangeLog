@@ -1,6 +1,7 @@
 # ChangeLog
 
 1.0.0 (unreleased)
+    * Do not tell in the setup wizard that the firmware is old or the printer unsupported before the printer data are read; the first page waits and reloads itself instead (#605)
     * Refuse state changing requests sent from a page of another site (CSRF), so a web page can no longer upload and start a print through the logged in browser (thanks to Alex J.)
     * Support Python 3.13 (#991)
     * Use the Lazy File Protocol: Connect gets the list of storages and asks for the content of folders (also on the SD card) when it needs it

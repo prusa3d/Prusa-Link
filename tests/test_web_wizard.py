@@ -116,6 +116,138 @@ def test_proxy_prefix(client, wizard):
     assert location(response) == "/link/wizard/credentials"
 
 
+# --- the first page waits for the printer information ---
+
+UNSUPPORTED = "not supported or running old firmware"
+OLD_FIRMWARE = "Firmware is not up-to-date"
+READING = "Reading the printer information"
+REFRESH = '<meta http-equiv="refresh"'
+RELOAD_1 = f'content="{web_wizard.RELOAD_SECONDS}; url=/wizard?retry=1"'
+
+
+def set_conditions(monkeypatch, id_state=CondState.OK,
+                   fw_state=CondState.OK, sn_state=CondState.OK):
+    """Sets the states of the conditions the first page looks at"""
+    monkeypatch.setattr(conditions.ID, "_state", id_state)
+    monkeypatch.setattr(conditions.FW, "_state", fw_state)
+    monkeypatch.setattr(conditions.SN, "_state", sn_state)
+
+
+@pytest.mark.parametrize("states", [
+    {"id_state": CondState.UNKNOWN, "fw_state": CondState.UNKNOWN},
+    {"id_state": CondState.OK, "fw_state": CondState.UNKNOWN},
+    {"id_state": CondState.OK, "fw_state": CondState.OK,
+     "sn_state": CondState.UNKNOWN},
+])
+def test_first_page_waits_for_unknown(client, wizard, monkeypatch, states):
+    """A not yet read value is not reported as an error and page reloads"""
+    set_conditions(monkeypatch, **states)
+    text = client.get("/wizard", accept="text/html").text
+    assert READING in text
+    assert UNSUPPORTED not in text
+    assert OLD_FIRMWARE not in text
+    assert REFRESH in text
+
+
+def test_first_page_old_firmware(client, wizard, monkeypatch):
+    """The confirmed old firmware is reported, page still reloads"""
+    set_conditions(monkeypatch, fw_state=CondState.NOK)
+    text = client.get("/wizard", accept="text/html").text
+    assert OLD_FIRMWARE in text
+    assert READING not in text
+    assert REFRESH in text
+
+
+def test_first_page_unsupported(client, wizard, monkeypatch):
+    """The confirmed unsupported printer is reported, page still reloads"""
+    set_conditions(monkeypatch, id_state=CondState.NOK,
+                   fw_state=CondState.UNKNOWN)
+    text = client.get("/wizard", accept="text/html").text
+    assert UNSUPPORTED in text
+    assert READING not in text
+    assert REFRESH in text
+
+
+def test_first_page_ready(client, wizard, monkeypatch):
+    """Everything is known and fine, the page does not reload"""
+    set_conditions(monkeypatch)
+    text = client.get("/wizard", accept="text/html").text
+    assert "Great!" in text
+    assert REFRESH not in text
+
+
+def test_first_page_no_serial_number(client, wizard, monkeypatch):
+    """A printer known to have no serial number goes on to set it"""
+    set_conditions(monkeypatch, sn_state=CondState.NOK)
+    text = client.get("/wizard", accept="text/html").text
+    assert "Serial Number | NEXT" in text
+    assert REFRESH not in text
+
+
+def test_first_page_reload_stays_on_page(client, wizard, monkeypatch):
+    """The reload returns to the wizard, not to the index"""
+    set_conditions(monkeypatch, fw_state=CondState.UNKNOWN)
+    text = client.get("/wizard", accept="text/html").text
+    assert 'url=/"' not in text
+    assert RELOAD_1 in text
+
+
+def test_first_page_reload_is_limited(client, wizard, monkeypatch):
+    """A permanent problem does not reload the page forever"""
+    set_conditions(monkeypatch, fw_state=CondState.NOK)
+    query = {"retry": web_wizard.MAX_RELOADS}
+    text = client.get("/wizard", query=query, accept="text/html").text
+    assert OLD_FIRMWARE in text
+    assert REFRESH not in text
+
+
+def test_first_page_reload_with_prefix(client, wizard, monkeypatch):
+    """The reload keeps the prefix of the reverse proxy"""
+    set_conditions(monkeypatch, fw_state=CondState.UNKNOWN)
+    text = client.get("/wizard", accept="text/html",
+                      headers={"X-Forwarded-Prefix": "/link"}).text
+    assert "url=/link/wizard?retry=1" in text
+
+
+def test_first_page_gives_up(client, wizard, monkeypatch):
+    """After the last reload the page says it does not reload anymore"""
+    set_conditions(monkeypatch, fw_state=CondState.UNKNOWN)
+    query = {"retry": web_wizard.MAX_RELOADS}
+    text = client.get("/wizard", query=query, accept="text/html").text
+    assert READING in text
+    assert "reloads itself" not in text
+    assert REFRESH not in text
+
+
+@pytest.mark.parametrize("retry", ["abc", "-5", ""])
+def test_first_page_bad_retry(client, wizard, monkeypatch, retry):
+    """A damaged counter counts as the first reload"""
+    set_conditions(monkeypatch, fw_state=CondState.UNKNOWN)
+    text = client.get("/wizard", query={"retry": retry},
+                      accept="text/html").text
+    assert RELOAD_1 in text
+
+
+def test_first_page_starting(client, wizard, daemon, monkeypatch):
+    """Without the printer object the page waits and reloads"""
+    set_conditions(monkeypatch)
+    daemon.prusa_link.printer = None
+    text = client.get("/wizard", accept="text/html").text
+    assert "PrusaLink is starting" in text
+    assert REFRESH in text
+
+
+def test_first_page_no_port_does_not_reload(client, wizard, daemon,
+                                            monkeypatch):
+    """The page about a missing serial port reloads itself in its own way"""
+    set_conditions(monkeypatch, id_state=CondState.UNKNOWN,
+                   fw_state=CondState.UNKNOWN)
+    daemon.prusa_link.model.serial_adapter.using_port = None
+    text = client.get("/wizard", accept="text/html").text
+    assert "unable to detect your printer" in text
+    assert REFRESH not in text
+
+
 def test_wizard_not_needed(client, wizard, daemon):
     """Configured printer does not show the wizard"""
     daemon.settings.is_wizard_needed.return_value = False

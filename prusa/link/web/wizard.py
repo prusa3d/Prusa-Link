@@ -6,7 +6,7 @@ from time import sleep
 
 from poorwsgi import abort, redirect, state
 from poorwsgi.request import FieldStorage
-from prusa.connect.printer import Printer
+from prusa.connect.printer import CondState, Printer
 
 from .. import conditions
 from ..printer_adapter.structures.regular_expressions import URLS_FOR_WIZARD
@@ -174,13 +174,63 @@ def parse_settings(buffer):
         process_local(config)
 
 
+# How many times in a row the first page reloads itself while waiting for
+# the printer. Then it stays, so a permanent problem is not reloaded forever
+MAX_RELOADS = 12
+RELOAD_SECONDS = 5
+
+
+def reload_count(req):
+    """Return how many times was the first page reloaded in a row"""
+    try:
+        return max(int(req.args.get('retry', 0)), 0)
+    except ValueError:
+        return 0
+
+
+def printer_state():
+    """Return what the first page knows about the printer
+
+    The conditions are unknown until the printer data are read, which takes
+    a while after the printer connects. The unknown must not be taken for
+    a problem, as the printer is not proved wrong.
+    """
+    if conditions.ID.state is CondState.NOK:
+        return 'unsupported'
+    if conditions.ID.state is CondState.UNKNOWN:
+        return 'reading'
+    if conditions.FW.state is CondState.NOK:
+        return 'old_firmware'
+    if conditions.FW.state is CondState.UNKNOWN:
+        return 'reading'
+    if conditions.SN.state is CondState.UNKNOWN:
+        return 'reading'
+    return 'ready'
+
+
 @app.route('/wizard')
 def wizard_root(req):
     """First wizard page."""
+    prusa_link = app.wizard.daemon.prusa_link
+    starting = not prusa_link or not prusa_link.printer
+    # The page about the missing serial port has its own way of reloading
+    no_port = prusa_link and not prusa_link.model.serial_adapter.using_port
+    state_ = printer_state()
+    retry = reload_count(req)
+    kwargs = {}
+    # The page reloads itself while the printer data are not complete or
+    # when it reports a problem, so a wrong report disappears on its own
+    if (not no_port and (starting or state_ != 'ready')
+            and retry < MAX_RELOADS):
+        kwargs['refresh'] = RELOAD_SECONDS
+        kwargs['refresh_url'] = f"/wizard?retry={retry + 1}"
     return generate_page(req,
                          "wizard.html",
                          wizard=app.wizard,
-                         conditions=conditions)
+                         conditions=conditions,
+                         printer_state=state_,
+                         gave_up=retry >= MAX_RELOADS,
+                         **kwargs)
 
 
 @app.route('/wizard/restore')
