@@ -176,6 +176,49 @@ def test_additional_info_pyric_errors(updater):
     assert updater.data.ssid is None
 
 
+def test_additional_info_without_nl80211(updater):
+    """A dongle without nl80211 keeps the mac, it only lacks the SSID"""
+    with fake_pyw(True), \
+            patch.object(module.pyw, "getcard",
+                         side_effect=pyric.error(95, "x")):
+        updater.update_additional_info("10.0.0.5")
+    assert updater.data.ssid is None
+    assert updater.data.mac == "aa:bb"
+    assert updater.data.is_wireless is True
+
+
+def test_additional_info_link_without_ssid(updater):
+    """Link info lacking the SSID does not break anything"""
+    with fake_pyw(True), \
+            patch.object(module.pyw, "link", return_value={"stat": "x"}):
+        updater.update_additional_info("10.0.0.5")
+    assert updater.data.ssid is None
+    assert updater.data.mac == "aa:bb"
+
+
+def test_additional_info_no_interfaces(updater):
+    """Failing interface listing does not break the update"""
+    with fake_pyw(True), \
+            patch.object(module.pyw, "interfaces",
+                         side_effect=pyric.error(1, "x")):
+        updater.update_additional_info("10.0.0.5")
+    assert updater.data.mac is None
+
+
+@pytest.mark.usefixtures("lan")
+def test_update_survives_nl80211_failure(updater):
+    """The first update, done on startup, must not raise"""
+    with fake_pyw(True), \
+            patch.object(module.pyw, "getcard",
+                         side_effect=pyric.error(95, "x")), \
+            patch.object(module, "get_local_ip", return_value="10.0.0.5"), \
+            patch.object(module, "get_local_ip6", side_effect=OSError), \
+            patch.object(updater, "send_ip_to_printer"):
+        updater.update()
+    assert updater.data.local_ip == "10.0.0.5"
+    assert updater.data.mac == "aa:bb"
+
+
 # --- sending to the printer ---
 
 @pytest.mark.parametrize(("address", "reset", "gcode"), [
