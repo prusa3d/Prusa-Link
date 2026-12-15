@@ -4,7 +4,12 @@ from datetime import datetime
 from unittest.mock import patch
 
 import pytest
-from prusa.connect.printer.const import FileType, TransferType
+from prusa.connect.printer.const import (
+    Event,
+    FileType,
+    Source,
+    TransferType,
+)
 
 from prusa.link import conditions  # type:ignore
 from prusa.link.const import SD_STORAGE_NAME  # type:ignore
@@ -19,6 +24,7 @@ from prusa.link.web import files as web_files  # type:ignore
 from prusa.link.web.lib import files as lib_files  # type:ignore
 
 from .conftest import LOCAL
+from .web_util import assert_transfer_untouched, sent_events
 
 # pylint: disable=redefined-outer-name,unused-argument
 
@@ -294,6 +300,85 @@ def test_upload_stopped(client, upload, daemon, gcodes):
     daemon.prusa_link.printer.transfer.stop_ts = 1
     assert put(client, "new.gcode").status >= 400
     assert not list(gcodes.glob(".*.part"))
+
+
+def test_upload_reports_finished(client, upload, transfer, daemon, gcodes):
+    """The end of the upload is reported once the file is stored"""
+    event_cb = daemon.prusa_link.printer.event_cb
+    stored = []
+    event_cb.side_effect = lambda *_, **__: stored.append(
+        (gcodes / "x" / "new.gcode").exists())
+    assert put(client, "x/new.gcode").status == 201
+    assert sent_events(event_cb) == [
+        (Event.TRANSFER_FINISHED, Source.WUI,
+         {"path": f"/{LOCAL}/x/new.gcode",
+          "transfer_id": transfer.transfer_id})]
+    assert stored == [True]
+    assert transfer.type == TransferType.NO_TRANSFER
+
+
+def test_upload_exists_reports_aborted(client, upload, transfer, daemon,
+                                       gcodes):
+    """The file stored by someone else meanwhile aborts the upload"""
+    def from_file(_path):
+        (gcodes / "new.gcode").write_text("other")
+        return "text/x.gcode"
+
+    upload.return_value.from_file.side_effect = from_file
+    assert put(client, "new.gcode").status == 409
+    [(event, source, kwargs)] = sent_events(
+        daemon.prusa_link.printer.event_cb)
+    assert (event, source) == (Event.TRANSFER_ABORTED, Source.WUI)
+    assert kwargs["path"] == f"/{LOCAL}/new.gcode"
+    assert kwargs["transfer_id"] == transfer.transfer_id
+    assert kwargs["reason"]
+    assert (gcodes / "new.gcode").read_text() == "other"
+    assert transfer.type == TransferType.NO_TRANSFER
+
+
+def test_upload_wrong_content_reports_aborted(client, upload, transfer,
+                                              daemon):
+    """The file of another type is reported as aborted"""
+    upload.return_value.from_file.return_value = "image/png"
+    assert put(client, "bad.gcode").status == 415
+    events = sent_events(daemon.prusa_link.printer.event_cb)
+    assert [event[:2] for event in events] == [
+        (Event.TRANSFER_ABORTED, Source.WUI)]
+    assert transfer.type == TransferType.NO_TRANSFER
+
+
+def test_upload_stopped_reports_stopped(client, upload, transfer, daemon,
+                                        gcodes):
+    """The stopped upload is reported as stopped"""
+    transfer.started_cb = lambda: setattr(transfer, "stop_ts", 1)
+    assert put(client, "new.gcode").status == 409
+    [(event, source, kwargs)] = sent_events(
+        daemon.prusa_link.printer.event_cb)
+    assert (event, source) == (Event.TRANSFER_STOPPED, Source.WUI)
+    assert kwargs["path"] == f"/{LOCAL}/new.gcode"
+    assert transfer.type == TransferType.NO_TRANSFER
+    assert not list(gcodes.glob(".*.part"))
+
+
+def test_upload_failure_ends_transfer(client, upload, transfer, daemon,
+                                      gcodes):
+    """An error while storing the file does not leave the transfer running"""
+    with patch.object(web_files, "replace", side_effect=OSError("disk")):
+        assert put(client, "new.gcode").status == 500
+    events = sent_events(daemon.prusa_link.printer.event_cb)
+    assert [event[:2] for event in events] == [
+        (Event.TRANSFER_ABORTED, Source.WUI)]
+    assert transfer.type == TransferType.NO_TRANSFER
+    assert not list(gcodes.glob(".*.part"))
+
+
+def test_upload_transfer_running(client, upload, busy_transfer, daemon,
+                                 gcodes):
+    """The PUT during another transfer is refused, that one runs on"""
+    assert put(client, "new.gcode").status == 409
+    assert_transfer_untouched(busy_transfer,
+                              daemon.prusa_link.printer.event_cb)
+    assert not (gcodes / "new.gcode").exists()
 
 
 def test_upload_and_print(client, upload, daemon, filesystem):

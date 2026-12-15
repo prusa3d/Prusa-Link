@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from prusa.connect.printer.const import TransferType
+from prusa.connect.printer.download import Transfer
 from prusa.connect.printer.files import File, Filesystem
 
 from prusa.link.config import Settings  # type:ignore
@@ -25,7 +27,7 @@ from prusa.link.web.lib import files as lib_files  # type:ignore
 from prusa.link.web.lib.core import app  # type:ignore
 
 from .util import FakePrinter
-from .web_util import API_KEY, Client
+from .web_util import API_KEY, OTHER_URL, Client
 
 LOCAL = "PrusaLink gcodes"
 
@@ -41,6 +43,22 @@ def daemon(monkeypatch):
     monkeypatch.setattr(Settings, "instance", daemon_.settings,
                         raising=False)
     return daemon_
+
+
+@pytest.fixture
+def transfer(daemon):
+    """The real transfer object of the printer, nothing is running"""
+    transfer_ = Transfer()
+    daemon.prusa_link.printer.transfer = transfer_
+    return transfer_
+
+
+@pytest.fixture
+def busy_transfer(transfer):
+    """The transfer of another client is running, it is the transfer"""
+    transfer.start(TransferType.FROM_WEB, f"/{LOCAL}/other.gcode",
+                   url=OTHER_URL)
+    return transfer
 
 
 @pytest.fixture

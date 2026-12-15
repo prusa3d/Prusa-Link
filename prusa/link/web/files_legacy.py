@@ -3,6 +3,7 @@ This is a deprecated legacy code"""
 
 import logging
 from base64 import decodebytes
+from contextlib import suppress
 from os import makedirs, replace, unlink
 from os.path import (
     abspath,
@@ -14,6 +15,7 @@ from os.path import (
     isdir,
     join,
 )
+from pathlib import Path
 from shutil import move, rmtree
 
 import validators  # type: ignore
@@ -55,6 +57,7 @@ from .lib.files import (
     make_headers,
     partfilepath,
     sdcard_refs,
+    send_transfer_event,
     sort_files,
     storage_display_path,
 )
@@ -133,44 +136,18 @@ def api_files(req, path=''):
                         total=f"{int(total[0])} {total[1]}")
 
 
-@app.route('/api/files/<storage>', method=state.METHOD_POST)
-@check_api_digest
-@check_storage
-@check_read_only
-def api_upload(req, storage):
-    """Function for uploading G-CODE."""
+def store_upload(req, storage, form, bytes_read, transfer):
+    """Check the received form and move the file to its final place"""
     # pylint: disable=too-many-locals
-    def failed_upload_handler(transfer_):
-        """Cancels the file transfer"""
-        event_cb = app.daemon.prusa_link.printer.event_cb
-        event_cb(const.Event.TRANSFER_ABORTED, const.Source.USER,
-                 transfer_id=transfer_.transfer_id)
-        transfer_.type = const.TransferType.NO_TRANSFER
-
-    transfer = app.daemon.prusa_link.printer.transfer
-    try:
-        # bytes_read lives on the parser, not on the parsed form
-        parser = FieldStorageParser(req.input, req.headers,
-                                    keep_blank_values=app.keep_blank_values,
-                                    strict_parsing=app.strict_parsing,
-                                    file_callback=callback_factory(req))
-        form = parser.parse()
-    except TimeoutError as exception:
-        log.error("Oh no. Upload of a file timed out")
-        failed_upload_handler(transfer)
-        raise conditions.RequestTimeout() from exception
-
     if 'file' not in form:
         raise conditions.NoFileInRequest()
 
     filename = form['file'].filename
     part_path = partfilepath(filename)
-    transfer.transferred = parser.bytes_read
+    transfer.transferred = bytes_read
 
-    if parser.bytes_read != req.content_length:
+    if bytes_read != req.content_length:
         log.error("File uploading not complete")
-        unlink(part_path)
-        failed_upload_handler(transfer)
         raise conditions.FileSizeMismatch()
 
     foldername = form.get('path', '/')
@@ -186,14 +163,14 @@ def api_upload(req, storage):
     # post upload transfer fix from form fields
     transfer.to_select = form.getfirst('select') == 'true'
     transfer.to_print = form.getfirst('print') == 'true'
-    log.debug('select=%s, print=%s', transfer.to_select, transfer.to_print)
+    log.debug('select=%s, print=%s', transfer.to_select,
+              transfer.to_print)
     transfer.path = print_path  # post upload fix
 
     job = Job.get_instance()
 
     if exists(filepath) and job.data.job_state == JobState.IN_PROGRESS:
         if print_path == job.data.selected_file_path:
-            unlink(part_path)
             raise conditions.FileCurrentlyPrinted()
 
     log.info("Store file to %s::%s", storage, filepath)
@@ -204,21 +181,74 @@ def api_upload(req, storage):
         raise conditions.ResponseTimeout()
     replace(part_path, filepath)
 
-    if app.daemon.prusa_link.download_finished_cb(transfer) \
-            == TransferCallbackState.NOT_IN_TREE:
-        raise conditions.ResponseTimeout()
 
-    if req.accept_json:
-        data = filesystem_to_dict_legacy(
-            app.daemon.prusa_link.printer.fs)
+@app.route('/api/files/<storage>', method=state.METHOD_POST)
+@check_api_digest
+@check_storage
+@check_read_only
+def api_upload(req, storage):
+    """Function for uploading G-CODE."""
+    # pylint: disable=too-many-locals
+    transfer = app.daemon.prusa_link.printer.transfer
+    # Files of this request. When there is one, this request owns the
+    # transfer, otherwise it was refused and the transfer is not ours.
+    uploads = []
+    reported = False
+    file_callback = callback_factory(req)
 
-        files = [file_to_api(child) for child in data.get("children", [])]
-        return JSONResponse(done=True,
-                            files=sort_files(filter(None, files)),
-                            free=0,
-                            total=0,
-                            status_code=state.HTTP_CREATED)
-    return Response(status_code=state.HTTP_CREATED)
+    def own_file_callback(filename):
+        upload = file_callback(filename)
+        uploads.append(upload)
+        return upload
+
+    try:
+        try:
+            # bytes_read lives on the parser, not on the parsed form
+            parser = FieldStorageParser(
+                req.input, req.headers,
+                keep_blank_values=app.keep_blank_values,
+                strict_parsing=app.strict_parsing,
+                file_callback=own_file_callback)
+            form = parser.parse()
+        except TimeoutError as exception:
+            log.error("Oh no. Upload of a file timed out")
+            raise conditions.RequestTimeout() from exception
+
+        # Data have to be on the disk before the file gets its final name
+        for upload in uploads:
+            upload.close()
+
+        store_upload(req, storage, form, parser.bytes_read, transfer)
+
+        send_transfer_event(transfer)
+        reported = True
+
+        if app.daemon.prusa_link.download_finished_cb(transfer) \
+                == TransferCallbackState.NOT_IN_TREE:
+            raise conditions.ResponseTimeout()
+
+        if req.accept_json:
+            data = filesystem_to_dict_legacy(
+                app.daemon.prusa_link.printer.fs)
+
+            files = [file_to_api(child) for child in data.get("children", [])]
+            return JSONResponse(done=True,
+                                files=sort_files(filter(None, files)),
+                                free=0,
+                                total=0,
+                                status_code=state.HTTP_CREATED)
+        return Response(status_code=state.HTTP_CREATED)
+    except Exception as err:
+        if uploads and not reported:
+            for upload in uploads:
+                with suppress(OSError):
+                    upload.close()
+                    Path(upload.filepath).unlink(missing_ok=True)
+            send_transfer_event(transfer, err)
+        raise
+    finally:
+        if uploads:
+            transfer.type = const.TransferType.NO_TRANSFER
 
 
 @app.route("/api/files/<storage>/<path:re:.+>", method=state.METHOD_POST)

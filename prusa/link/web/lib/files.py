@@ -7,6 +7,7 @@ from io import FileIO
 from os import fsync, statvfs
 from os.path import abspath, dirname, exists, join
 from time import sleep, time
+from typing import Optional
 
 from gcode_metadata import (
     FDMMetaData,
@@ -419,10 +420,6 @@ class GCodeFile(FileIO):
     def write(self, data):
         """Writes data"""
         if self.transfer.stop_ts > 0:
-            event_cb = app.daemon.prusa_link.printer.event_cb
-            event_cb(Event.TRANSFER_STOPPED, Source.USER,
-                     transfer_id=self.transfer.transfer_id)
-            self.transfer.type = TransferType.NO_TRANSFER
             raise conditions.TransferStopped()
         if self.printer.state == State.PRINTING \
                 and not self.job_data.from_sd:
@@ -433,15 +430,29 @@ class GCodeFile(FileIO):
         return size
 
     def close(self):
-        self.flush()
-        fsync(self.fileno())
+        if not self.closed:
+            self.flush()
+            fsync(self.fileno())
         super().close()
-        event_cb = app.daemon.prusa_link.printer.event_cb
-        event_cb(Event.TRANSFER_FINISHED,
-                 Source.CONNECT,
-                 destination=self.transfer.path,
-                 transfer_id=self.transfer.transfer_id)
-        self.transfer.type = TransferType.NO_TRANSFER
+
+
+def send_transfer_event(transfer: Transfer,
+                        error: Optional[Exception] = None):
+    """Report the end of an upload to Connect and other clients.
+
+    The upload finished when there is no `error`. The transfer stopped by
+    the user is reported as stopped, any other failure as aborted.
+    """
+    assert app.daemon and app.daemon.prusa_link
+    event_cb = app.daemon.prusa_link.printer.event_cb
+    kwargs = {"path": transfer.path, "transfer_id": transfer.transfer_id}
+    if error is None:
+        event_cb(Event.TRANSFER_FINISHED, Source.WUI, **kwargs)
+    elif transfer.stop_ts:
+        event_cb(Event.TRANSFER_STOPPED, Source.WUI, **kwargs)
+    else:
+        event_cb(Event.TRANSFER_ABORTED, Source.WUI,
+                 reason=str(error) or type(error).__name__, **kwargs)
 
 
 def callback_factory(req: Request):
@@ -479,7 +490,11 @@ def callback_factory(req: Request):
             transfer.start_ts = time()
         except TransferRunningError as err:
             raise conditions.TransferConflict() from err
-        return GCodeFile(part_path, transfer)
+        try:
+            return GCodeFile(part_path, transfer)
+        except OSError:
+            transfer.type = TransferType.NO_TRANSFER
+            raise
 
     return gcode_callback
 
