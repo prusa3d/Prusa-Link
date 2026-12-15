@@ -2,7 +2,7 @@
 from unittest.mock import patch
 
 import pytest
-from prusa.connect.printer.const import TransferType
+from prusa.connect.printer.const import Event, Source, TransferType
 from prusa.connect.printer.download import TransferRunningError
 
 from prusa.link.const import SD_STORAGE_NAME  # type:ignore
@@ -15,7 +15,7 @@ from prusa.link.printer_adapter.structures.model_classes import (  # type:ignore
 from prusa.link.web import files_legacy  # type:ignore
 
 from .conftest import LOCAL
-from .web_util import multipart
+from .web_util import assert_transfer_untouched, multipart, sent_events
 
 # pylint: disable=redefined-outer-name,unused-argument
 
@@ -164,6 +164,66 @@ def test_api_upload_stopped(client, upload, daemon):
     assert post_file(client).status >= 400
     assert daemon.prusa_link.printer.transfer.type == \
         TransferType.NO_TRANSFER
+
+
+def test_api_upload_reports_finished(client, upload, transfer, gcodes):
+    """The end of the upload is reported once, when the file is stored"""
+    event_cb = upload.printer.event_cb
+    stored = []
+    event_cb.side_effect = lambda *_, **__: stored.append(
+        (gcodes / "new" / "new.gcode").read_bytes())
+    assert post_file(client, fields={"path": "/new"}).status == 201
+    assert sent_events(event_cb) == [
+        (Event.TRANSFER_FINISHED, Source.WUI,
+         {"path": f"/{LOCAL}/new/new.gcode",
+          "transfer_id": transfer.transfer_id})]
+    assert stored == [b"G28\n"]
+    assert transfer.type == TransferType.NO_TRANSFER
+
+
+def test_api_upload_stopped_reports_stopped(client, upload, transfer,
+                                            gcodes):
+    """The stopped upload is reported as stopped only"""
+    transfer.started_cb = lambda: setattr(transfer, "stop_ts", 1)
+    assert post_file(client).status == 409
+    [(event, source, kwargs)] = sent_events(upload.printer.event_cb)
+    assert (event, source) == (Event.TRANSFER_STOPPED, Source.WUI)
+    assert kwargs["transfer_id"] == transfer.transfer_id
+    assert transfer.type == TransferType.NO_TRANSFER
+    assert not list(gcodes.glob(".*.part"))
+
+
+def test_api_upload_refused_reports_aborted(client, upload, transfer, job,
+                                            gcodes):
+    """The refused upload is reported as aborted, never as finished"""
+    job.data.job_state = JobState.IN_PROGRESS
+    job.data.selected_file_path = f"/{LOCAL}/a.gcode"
+    assert post_file(client, name="a.gcode").status == 409
+    [(event, source, kwargs)] = sent_events(upload.printer.event_cb)
+    assert (event, source) == (Event.TRANSFER_ABORTED, Source.WUI)
+    assert kwargs["transfer_id"] == transfer.transfer_id
+    assert kwargs["reason"]
+    assert transfer.type == TransferType.NO_TRANSFER
+    assert not list(gcodes.glob(".*.part"))
+
+
+def test_api_upload_path_wait_timeout_ends_transfer(client, upload, transfer,
+                                                    job, gcodes):
+    """The upload failing after the file was received is aborted"""
+    job.printer.fs.wait_until_path.return_value = False
+    assert post_file(client).status == 500
+    events = sent_events(upload.printer.event_cb)
+    assert [event[:2] for event in events] == [
+        (Event.TRANSFER_ABORTED, Source.WUI)]
+    assert transfer.type == TransferType.NO_TRANSFER
+    assert not list(gcodes.glob(".*.part"))
+
+
+def test_api_upload_transfer_running_untouched(client, upload,
+                                               busy_transfer):
+    """The POST during another transfer is refused, that one runs on"""
+    assert post_file(client).status == 409
+    assert_transfer_untouched(busy_transfer, upload.printer.event_cb)
 
 
 # --- select / print ---

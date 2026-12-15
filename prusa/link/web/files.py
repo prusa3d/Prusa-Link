@@ -1,6 +1,7 @@
 """/api/v1/files endpoint handlers"""
 
 import logging
+from contextlib import suppress
 from os import fsync, listdir, replace, rmdir, unlink
 from os.path import basename, exists, isdir, join, split
 from pathlib import Path
@@ -11,12 +12,12 @@ from magic import Magic
 from poorwsgi import state
 from poorwsgi.response import JSONResponse, Response
 from prusa.connect.printer.const import (
-    Event,
     FileType,
     Source,
     StorageType,
     TransferType,
 )
+from prusa.connect.printer.download import TransferRunningError
 
 from .. import conditions
 from ..printer_adapter.command import FileNotFound, NotStateToPrint
@@ -41,6 +42,7 @@ from .lib.files import (
     make_cache_headers,
     make_headers,
     partfilepath,
+    send_transfer_event,
     storage_display_path,
 )
 
@@ -229,68 +231,72 @@ def file_upload(req, storage, path):
         print_after_upload = get_boolean_header(req.headers,
                                                 'Print-After-Upload')
 
-        uploaded = 0
-        # checksum = sha256() # - # We don't use this value yet
-
         # Create folders within the path
         Path(split(abs_path)[0]).mkdir(parents=True, exist_ok=True)
 
-        filename = basename(abs_path)
-        part_path = partfilepath(filename)
+        print_path = storage_display_path(storage, path)
+        part_path = partfilepath(basename(abs_path))
 
         transfer = app.daemon.prusa_link.printer.transfer
-        transfer.start(TransferType.FROM_CLIENT,
-                       filename,
-                       to_print=print_after_upload)
+        try:
+            transfer.start(TransferType.FROM_CLIENT,
+                           print_path,
+                           to_print=print_after_upload)
+        except TransferRunningError as err:
+            raise conditions.TransferConflict() from err
         transfer.size = req.content_length
         transfer.start_ts = monotonic()
 
-        with open(part_path, 'w+b') as temp:
-            block = min(app.cached_size, req.content_length)
-            data = req.read(block)
-            while data:
-                if transfer.stop_ts:
-                    break
-                uploaded += temp.write(data)
-                transfer.transferred = uploaded
-                # checksum.update(data) # - we don't use the value yet
-                block = min(app.cached_size, req.content_length - uploaded)
-                if block > 1:
-                    data = req.read(block)
-                else:
-                    data = b''
-            temp.flush()
-            fsync(temp.fileno())
+        try:
+            uploaded = 0
+            # checksum = sha256() # - # We don't use this value yet
+            with open(part_path, 'w+b') as temp:
+                block = min(app.cached_size, req.content_length)
+                data = req.read(block)
+                while data:
+                    if transfer.stop_ts:
+                        break
+                    uploaded += temp.write(data)
+                    transfer.transferred = uploaded
+                    # checksum.update(data) # - we don't use the value yet
+                    block = min(app.cached_size,
+                                req.content_length - uploaded)
+                    if block > 1:
+                        data = req.read(block)
+                    else:
+                        data = b''
+                temp.flush()
+                fsync(temp.fileno())
 
-        event_cb = app.daemon.prusa_link.printer.event_cb
-        event_cb(Event.TRANSFER_FINISHED,
-                 Source.WUI,
-                 destination=transfer.path,
-                 transfer_id=transfer.transfer_id)
+            if transfer.stop_ts:
+                raise conditions.TransferStopped()
 
-        transfer.type = TransferType.NO_TRANSFER
+            if req.content_length > uploaded:
+                raise conditions.FileUploadFailed()
 
-        if req.content_length > uploaded:
-            unlink(part_path)
-            raise conditions.FileUploadFailed()
+            # Mine a real mime_type from the file using magic
+            if req.mime_type == 'application/octet-stream':
+                mime_type = Magic(mime=True).from_file(part_path)
+                if mime_type not in allowed_types:
+                    raise conditions.UnsupportedMediaError()
 
-        # Mine a real mime_type from the file using magic
-        if req.mime_type == 'application/octet-stream':
-            mime_type = Magic(mime=True).from_file(part_path)
-            if mime_type not in allowed_types:
-                unlink(part_path)
-                raise conditions.UnsupportedMediaError()
+            if not overwrite:
+                if exists(abs_path):
+                    raise conditions.FileAlreadyExists()
 
-        if not overwrite:
-            if exists(abs_path):
-                unlink(part_path)
-                raise conditions.FileAlreadyExists()
-
-        replace(part_path, abs_path)
+            replace(part_path, abs_path)
+        except Exception as err:
+            with suppress(OSError):
+                Path(part_path).unlink(missing_ok=True)
+            send_transfer_event(transfer, err)
+            raise
+        else:
+            send_transfer_event(transfer)
+        finally:
+            transfer.type = TransferType.NO_TRANSFER
 
         if print_after_upload:
             tries = 0
-            print_path = storage_display_path(storage, path)
 
             # Filesystem may need some time to update
             while not app.daemon.prusa_link.printer.fs.get(print_path):

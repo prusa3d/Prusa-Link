@@ -10,6 +10,7 @@ from time import time
 from urllib.parse import urlencode
 
 API_KEY = "test-api-key"
+OTHER_URL = "http://example.com/other.gcode"
 
 
 @dataclass
@@ -111,3 +112,16 @@ def multipart(fields=None, files=None, boundary="----testboundary"):
             + content + b'\r\n')
     parts.append(f'--{boundary}--\r\n'.encode())
     return b''.join(parts), f'multipart/form-data; boundary={boundary}'
+
+
+def sent_events(event_cb):
+    """Events sent to the ``event_cb`` mock as (event, source, kwargs)"""
+    return [(call.args[0], call.args[1], call.kwargs)
+            for call in event_cb.call_args_list]
+
+
+def assert_transfer_untouched(transfer, event_cb):
+    """The transfer of someone else still runs and nothing was reported"""
+    assert transfer.in_progress
+    assert transfer.url == OTHER_URL
+    assert not sent_events(event_cb)
