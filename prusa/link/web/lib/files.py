@@ -6,7 +6,7 @@ from hashlib import md5
 from io import FileIO
 from os import fsync, statvfs
 from os.path import abspath, dirname, exists, join
-from time import sleep, time
+from time import sleep
 from typing import Optional
 
 from gcode_metadata import (
@@ -499,7 +499,6 @@ def callback_factory(req: Request):
         try:
             transfer.start(TransferType.FROM_CLIENT, filename)
             transfer.size = req.content_length
-            transfer.start_ts = time()
         except TransferRunningError as err:
             raise conditions.TransferConflict() from err
         # The transfer is started, so this callback is the one to report
