@@ -29,6 +29,7 @@ from .lib.core import app
 from .lib.files import (
     check_cache_headers,
     check_job,
+    check_not_printed,
     check_os_path,
     check_read_only,
     check_storage,
@@ -248,6 +249,7 @@ def file_upload(req, storage, path):
         transfer.start_ts = monotonic()
 
         try:
+            check_not_printed(print_path)
             uploaded = 0
             # checksum = sha256() # - # We don't use this value yet
             with open(part_path, 'w+b') as temp:
@@ -284,6 +286,8 @@ def file_upload(req, storage, path):
                 if exists(abs_path):
                     raise conditions.FileAlreadyExists()
 
+            # The print could have started during the upload
+            check_not_printed(print_path)
             replace(part_path, abs_path)
         except Exception as err:
             with suppress(OSError):

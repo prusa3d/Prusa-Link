@@ -5,6 +5,7 @@ import pytest
 from prusa.connect.printer.const import Event, Source, TransferType
 from prusa.connect.printer.download import TransferRunningError
 
+from prusa.link import conditions  # type:ignore
 from prusa.link.const import SD_STORAGE_NAME  # type:ignore
 from prusa.link.printer_adapter.prusa_link import (  # type:ignore
     TransferCallbackState,
@@ -13,11 +14,17 @@ from prusa.link.printer_adapter.structures.model_classes import (  # type:ignore
     JobState,
 )
 from prusa.link.web import files_legacy  # type:ignore
+from prusa.link.web.lib import files as lib_files  # type:ignore
 
 from .conftest import LOCAL
-from .web_util import assert_transfer_untouched, multipart, sent_events
+from .web_util import (
+    OTHER_URL,
+    assert_transfer_untouched,
+    multipart,
+    sent_events,
+)
 
-# pylint: disable=redefined-outer-name,unused-argument
+# pylint: disable=redefined-outer-name,unused-argument,too-many-arguments
 
 
 # --- listing ---
@@ -224,6 +231,115 @@ def test_api_upload_transfer_running_untouched(client, upload,
     """The POST during another transfer is refused, that one runs on"""
     assert post_file(client).status == 409
     assert_transfer_untouched(busy_transfer, upload.printer.event_cb)
+
+
+def test_api_upload_print_after_finished(client, upload, transfer, gcodes):
+    """The transfer is over and the file stored before the print can start"""
+    event_cb = upload.printer.event_cb
+    seen = []
+
+    def finished(_transfer):
+        seen.append((transfer.type, (gcodes / "new.gcode").exists(),
+                     sent_events(event_cb)))
+        return TransferCallbackState.SUCCESS
+
+    upload.download_finished_cb.side_effect = finished
+    assert post_file(client, fields={"print": "true"}).status == 201
+    assert len(seen) == 1
+    type_, stored, events = seen[0]
+    assert type_ == TransferType.NO_TRANSFER
+    assert stored
+    assert [event[0] for event in events] == [Event.TRANSFER_FINISHED]
+    assert len(sent_events(event_cb)) == 1
+
+
+def test_api_upload_print_other_transfer_meanwhile(client, upload, transfer):
+    """Another transfer starting during the wait for the print is not hurt"""
+    received = []
+
+    def finished(transfer_):
+        received.append((transfer_.path, transfer_.to_print))
+        transfer.start(TransferType.FROM_WEB, f"/{LOCAL}/other.gcode",
+                       url=OTHER_URL)
+        return TransferCallbackState.SUCCESS
+
+    upload.download_finished_cb.side_effect = finished
+    assert post_file(client, fields={"print": "true"}).status == 201
+    assert received == [(f"/{LOCAL}/new.gcode", True)]
+    assert transfer.type == TransferType.FROM_WEB
+    assert transfer.path == f"/{LOCAL}/other.gcode"
+    assert len(sent_events(upload.printer.event_cb)) == 1
+
+
+def test_api_upload_not_in_tree_finished_once(client, upload, transfer,
+                                              gcodes):
+    """The file is stored and reported, the failed print changes nothing"""
+    upload.download_finished_cb.return_value = \
+        TransferCallbackState.NOT_IN_TREE
+    assert post_file(client).status == 500
+    events = sent_events(upload.printer.event_cb)
+    assert [event[:2] for event in events] == [
+        (Event.TRANSFER_FINISHED, Source.WUI)]
+    assert (gcodes / "new.gcode").exists()
+    assert transfer.type == TransferType.NO_TRANSFER
+
+
+def test_api_upload_file_not_created(client, upload, transfer, gcodes):
+    """The temporary file can't be created, the started transfer is aborted"""
+    with patch.object(lib_files, "GCodeFile", side_effect=OSError("ro")):
+        assert post_file(client).status == 500
+    events = sent_events(upload.printer.event_cb)
+    assert [event[:2] for event in events] == [
+        (Event.TRANSFER_ABORTED, Source.WUI)]
+    assert events[0][2]["transfer_id"] == transfer.transfer_id
+    assert transfer.type == TransferType.NO_TRANSFER
+
+
+def test_api_upload_sync_failure(client, upload, transfer, gcodes):
+    """The data not written to the disk abort the upload and are removed"""
+    with patch.object(lib_files, "fsync", side_effect=OSError("disk")):
+        assert post_file(client).status == 500
+    events = sent_events(upload.printer.event_cb)
+    assert [event[:2] for event in events] == [
+        (Event.TRANSFER_ABORTED, Source.WUI)]
+    assert transfer.type == TransferType.NO_TRANSFER
+    assert not list(gcodes.glob(".*.part"))
+    assert not (gcodes / "new.gcode").exists()
+
+
+def test_api_upload_print_started_meanwhile(client, upload, transfer, job,
+                                            gcodes):
+    """The print of the file starting during the wait stops the upload"""
+    def wait_until_path(_path, _timeout):
+        job.data.job_state = JobState.IN_PROGRESS
+        job.data.selected_file_path = f"/{LOCAL}/a.gcode"
+        return True
+
+    job.printer.fs.wait_until_path.side_effect = wait_until_path
+    assert post_file(client, name="a.gcode").status == 409
+    assert (gcodes / "a.gcode").read_text() == "G28\n"
+    events = sent_events(upload.printer.event_cb)
+    assert [event[:2] for event in events] == [
+        (Event.TRANSFER_ABORTED, Source.WUI)]
+    assert transfer.type == TransferType.NO_TRANSFER
+    assert not list(gcodes.glob(".*.part"))
+
+
+def test_api_upload_incomplete_reports_full_path(client, upload, transfer):
+    """The upload failing on its size reports the file with its full path"""
+    class Form(dict):
+        """The parsed form"""
+        def getfirst(self, _name):
+            """Value of the field"""
+            return None
+
+    form = Form(file=type("File", (), {"filename": "new.gcode"})(),
+                path="/sub")
+    req = type("Request", (), {"content_length": 10})()
+    transfer.start(TransferType.FROM_CLIENT, "new.gcode")
+    with pytest.raises(conditions.FileSizeMismatch):
+        files_legacy.store_upload(req, "local", form, 5, transfer)
+    assert transfer.path == f"/{LOCAL}/sub/new.gcode"
 
 
 # --- select / print ---

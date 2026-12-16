@@ -4,6 +4,7 @@ This is a deprecated legacy code"""
 import logging
 from base64 import decodebytes
 from contextlib import suppress
+from copy import copy
 from os import makedirs, replace, unlink
 from os.path import (
     abspath,
@@ -45,6 +46,7 @@ from .lib.files import (
     check_filename,
     check_foldername,
     check_job,
+    check_not_printed,
     check_os_path,
     check_read_only,
     check_storage,
@@ -146,10 +148,6 @@ def store_upload(req, storage, form, bytes_read, transfer):
     part_path = partfilepath(filename)
     transfer.transferred = bytes_read
 
-    if bytes_read != req.content_length:
-        log.error("File uploading not complete")
-        raise conditions.FileSizeMismatch()
-
     foldername = form.get('path', '/')
     check_foldername(foldername)
 
@@ -160,26 +158,48 @@ def store_upload(req, storage, form, bytes_read, transfer):
     foldername = abspath(join(app.cfg.printer.directory, foldername))
     filepath = join(foldername, filename)
 
-    # post upload transfer fix from form fields
+    # post upload transfer fix from form fields. The path is set first, so
+    # even a failure reports the full path
+    transfer.path = print_path
     transfer.to_select = form.getfirst('select') == 'true'
     transfer.to_print = form.getfirst('print') == 'true'
     log.debug('select=%s, print=%s', transfer.to_select,
               transfer.to_print)
-    transfer.path = print_path  # post upload fix
 
-    job = Job.get_instance()
+    if bytes_read != req.content_length:
+        log.error("File uploading not complete")
+        raise conditions.FileSizeMismatch()
 
-    if exists(filepath) and job.data.job_state == JobState.IN_PROGRESS:
-        if print_path == job.data.selected_file_path:
-            raise conditions.FileCurrentlyPrinted()
+    check_not_printed(print_path)
 
     log.info("Store file to %s::%s", storage, filepath)
     makedirs(foldername, exist_ok=True)
 
+    job = Job.get_instance()
     if not job.printer.fs.wait_until_path(dirname(print_path),
                                           PATH_WAIT_TIMEOUT):
         raise conditions.ResponseTimeout()
+    # The print could have started during the wait
+    check_not_printed(print_path)
     replace(part_path, filepath)
+
+
+def end_upload(transfer, upload_files, error=None):
+    """End the transfer of this request: clean up, report and release it
+
+    The transfer is released in any case, so the printer never stays busy.
+    The temporary files are removed when the upload failed.
+    """
+    try:
+        if error is not None:
+            for upload in upload_files:
+                with suppress(OSError):
+                    upload.close()
+                with suppress(OSError):
+                    Path(upload.filepath).unlink(missing_ok=True)
+        send_transfer_event(transfer, error)
+    finally:
+        transfer.type = const.TransferType.NO_TRANSFER
 
 
 @app.route('/api/files/<storage>', method=state.METHOD_POST)
@@ -187,13 +207,18 @@ def store_upload(req, storage, form, bytes_read, transfer):
 @check_storage
 @check_read_only
 def api_upload(req, storage):
-    """Function for uploading G-CODE."""
-    # pylint: disable=too-many-locals
+    """Function for uploading G-CODE.
+
+    The transfer lasts from the start of the upload until the file is stored
+    under its final name. Only then it is reported as finished and released,
+    and the file can be printed.
+    """
     transfer = app.daemon.prusa_link.printer.transfer
     # Files of this request. When there is one, this request owns the
-    # transfer, otherwise it was refused and the transfer is not ours.
+    # transfer and has to end it. Without any, the request was refused before
+    # the transfer started (the transfer of someone else is not ours), or the
+    # callback has already ended the transfer by itself.
     uploads = []
-    reported = False
     file_callback = callback_factory(req)
 
     def own_file_callback(filename):
@@ -219,36 +244,30 @@ def api_upload(req, storage):
             upload.close()
 
         store_upload(req, storage, form, parser.bytes_read, transfer)
-
-        send_transfer_event(transfer)
-        reported = True
-
-        if app.daemon.prusa_link.download_finished_cb(transfer) \
-                == TransferCallbackState.NOT_IN_TREE:
-            raise conditions.ResponseTimeout()
-
-        if req.accept_json:
-            data = filesystem_to_dict_legacy(
-                app.daemon.prusa_link.printer.fs)
-
-            files = [file_to_api(child) for child in data.get("children", [])]
-            return JSONResponse(done=True,
-                                files=sort_files(filter(None, files)),
-                                free=0,
-                                total=0,
-                                status_code=state.HTTP_CREATED)
-        return Response(status_code=state.HTTP_CREATED)
     except Exception as err:
-        if uploads and not reported:
-            for upload in uploads:
-                with suppress(OSError):
-                    upload.close()
-                    Path(upload.filepath).unlink(missing_ok=True)
-            send_transfer_event(transfer, err)
-        raise
-    finally:
         if uploads:
-            transfer.type = const.TransferType.NO_TRANSFER
+            end_upload(transfer, uploads, err)
+        raise
+
+    # The file is stored. The values are kept, because another transfer can
+    # start as soon as this one ends, and it overwrites the shared object.
+    stored = copy(transfer)
+    end_upload(transfer, uploads)
+
+    if app.daemon.prusa_link.download_finished_cb(stored) \
+            == TransferCallbackState.NOT_IN_TREE:
+        raise conditions.ResponseTimeout()
+
+    if req.accept_json:
+        data = filesystem_to_dict_legacy(app.daemon.prusa_link.printer.fs)
+
+        files = [file_to_api(child) for child in data.get("children", [])]
+        return JSONResponse(done=True,
+                            files=sort_files(filter(None, files)),
+                            free=0,
+                            total=0,
+                            status_code=state.HTTP_CREATED)
+    return Response(status_code=state.HTTP_CREATED)
 
 
 @app.route("/api/files/<storage>/<path:re:.+>", method=state.METHOD_POST)
