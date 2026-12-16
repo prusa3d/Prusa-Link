@@ -461,8 +461,13 @@ def api_download(req, storage):
             path == job.data.selected_file_path:
         raise conditions.FileCurrentlyPrinted()
 
-    download_mgr.start(const.TransferType.FROM_WEB, path, url, to_print,
-                       to_select)
+    started = download_mgr.start(const.TransferType.FROM_WEB, path, url,
+                                 to_print, to_select)
+    if started.get("event") == const.Event.REJECTED:
+        # Rejected because of the running transfer or the printed file
+        if download_mgr.transfer.in_progress:
+            raise conditions.TransferConflict()
+        raise conditions.FileCurrentlyPrinted()
 
     return Response(status_code=state.HTTP_CREATED)
 

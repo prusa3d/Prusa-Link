@@ -583,6 +583,28 @@ def test_api_download_url_printed(client, filesystem, job):
     assert download(client).status == 409
 
 
+def test_api_download_url_transfer_running(client, filesystem, job, daemon):
+    """The download is refused during another transfer, not reported as
+    started"""
+    download_mgr = daemon.prusa_link.printer.download_mgr
+    download_mgr.start.return_value = {"event": Event.REJECTED}
+    download_mgr.transfer.in_progress = True
+    response = download(client)
+    assert response.status == 409
+    assert "transfer-conflict" in response.text
+
+
+def test_api_download_url_rejected_printed(client, filesystem, job, daemon):
+    """The printed file is refused by the download manager too, for a path
+    written another way than the printer knows it"""
+    download_mgr = daemon.prusa_link.printer.download_mgr
+    download_mgr.start.return_value = {"event": Event.REJECTED}
+    download_mgr.transfer.in_progress = False
+    response = download(client)
+    assert response.status == 409
+    assert "file-currently-printed" in response.text
+
+
 def test_api_download_url_sdcard(client, filesystem, job):
     """The SD Card is read only"""
     assert client.post("/api/download/sdcard",
