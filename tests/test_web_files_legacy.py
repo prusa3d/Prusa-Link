@@ -1,4 +1,5 @@
 """Tests of the legacy /api/files endpoints, over a real SDK filesystem"""
+from time import time
 from unittest.mock import patch
 
 import pytest
@@ -186,6 +187,16 @@ def test_api_upload_reports_finished(client, upload, transfer, gcodes):
           "transfer_id": transfer.transfer_id})]
     assert stored == [b"G28\n"]
     assert transfer.type == TransferType.NO_TRANSFER
+
+
+def test_api_upload_start_is_wall_clock(client, upload, transfer):
+    """The start of the transfer is the wall-clock time of its start, set
+    when it starts, so the telemetry shows it at once"""
+    seen = []
+    transfer.started_cb = lambda: seen.append(transfer.start_ts)
+    before = time()
+    assert post_file(client).status == 201
+    assert before <= seen[0] <= transfer.start_ts <= time()
 
 
 def test_api_upload_stopped_reports_stopped(client, upload, transfer,

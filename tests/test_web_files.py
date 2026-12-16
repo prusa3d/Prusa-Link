@@ -1,6 +1,7 @@
 """Tests of the /api/v1 files endpoints over a real SDK filesystem"""
 import os
 from datetime import datetime
+from time import time
 from unittest.mock import patch
 
 import pytest
@@ -315,6 +316,16 @@ def test_upload_reports_finished(client, upload, transfer, daemon, gcodes):
           "transfer_id": transfer.transfer_id})]
     assert stored == [True]
     assert transfer.type == TransferType.NO_TRANSFER
+
+
+def test_upload_start_is_wall_clock(client, upload, transfer):
+    """The start of the transfer is the wall-clock time of its start, set
+    when it starts, so the telemetry shows it at once"""
+    seen = []
+    transfer.started_cb = lambda: seen.append(transfer.start_ts)
+    before = time()
+    assert put(client, "new.gcode").status == 201
+    assert before <= seen[0] <= transfer.start_ts <= time()
 
 
 def test_upload_exists_reports_aborted(client, upload, transfer, daemon,

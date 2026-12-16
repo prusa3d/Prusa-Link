@@ -6,7 +6,7 @@ from os import fsync, listdir, replace, rmdir, unlink
 from os.path import basename, exists, isdir, join, split
 from pathlib import Path
 from shutil import rmtree
-from time import monotonic, sleep
+from time import sleep
 
 from magic import Magic
 from poorwsgi import state
@@ -246,7 +246,6 @@ def file_upload(req, storage, path):
         except TransferRunningError as err:
             raise conditions.TransferConflict() from err
         transfer.size = req.content_length
-        transfer.start_ts = monotonic()
 
         try:
             check_not_printed(print_path)
