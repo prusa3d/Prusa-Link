@@ -430,10 +430,14 @@ class GCodeFile(FileIO):
         return size
 
     def close(self):
-        if not self.closed:
+        """Flush the data to the disk and close the file, can be repeated"""
+        if self.closed:  # pylint: disable=using-constant-test
+            return
+        try:
             self.flush()
             fsync(self.fileno())
-        super().close()
+        finally:
+            super().close()
 
 
 def send_transfer_event(transfer: Transfer,
@@ -448,11 +452,19 @@ def send_transfer_event(transfer: Transfer,
     kwargs = {"path": transfer.path, "transfer_id": transfer.transfer_id}
     if error is None:
         event_cb(Event.TRANSFER_FINISHED, Source.WUI, **kwargs)
-    elif transfer.stop_ts:
+    elif isinstance(error, conditions.TransferStopped):
         event_cb(Event.TRANSFER_STOPPED, Source.WUI, **kwargs)
     else:
         event_cb(Event.TRANSFER_ABORTED, Source.WUI,
                  reason=str(error) or type(error).__name__, **kwargs)
+
+
+def check_not_printed(print_path: str):
+    """Refuse to replace the file, which is just being printed"""
+    job_data = Job.get_instance().data
+    if job_data.job_state == JobState.IN_PROGRESS \
+            and job_data.selected_file_path == print_path:
+        raise conditions.FileCurrentlyPrinted()
 
 
 def callback_factory(req: Request):
@@ -490,10 +502,16 @@ def callback_factory(req: Request):
             transfer.start_ts = time()
         except TransferRunningError as err:
             raise conditions.TransferConflict() from err
+        # The transfer is started, so this callback is the one to report
+        # and end it, when the file can't be created. The caller does not
+        # know about it yet.
         try:
             return GCodeFile(part_path, transfer)
-        except OSError:
-            transfer.type = TransferType.NO_TRANSFER
+        except OSError as err:
+            try:
+                send_transfer_event(transfer, err)
+            finally:
+                transfer.type = TransferType.NO_TRANSFER
             raise
 
     return gcode_callback

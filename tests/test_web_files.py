@@ -26,7 +26,7 @@ from prusa.link.web.lib import files as lib_files  # type:ignore
 from .conftest import LOCAL
 from .web_util import assert_transfer_untouched, sent_events
 
-# pylint: disable=redefined-outer-name,unused-argument
+# pylint: disable=redefined-outer-name,unused-argument,too-many-arguments
 
 
 # --- storage ---
@@ -215,8 +215,8 @@ def put(client, name, body=b"G28\n", **kwargs):
 
 
 @pytest.fixture
-def upload(daemon, filesystem):
-    """The upload with fake transfer and magic"""
+def upload(daemon, filesystem, job):
+    """The upload with fake transfer and magic, nothing is printed"""
     daemon.prusa_link.printer.transfer.stop_ts = 0
     with patch.object(web_files, "Magic") as magic:
         magic.return_value.from_file.return_value = "text/x.gcode"
@@ -379,6 +379,56 @@ def test_upload_transfer_running(client, upload, busy_transfer, daemon,
     assert_transfer_untouched(busy_transfer,
                               daemon.prusa_link.printer.event_cb)
     assert not (gcodes / "new.gcode").exists()
+
+
+def test_upload_currently_printed(client, upload, transfer, job, daemon,
+                                  gcodes):
+    """The printed file is not overwritten, the upload is reported aborted"""
+    job.data.job_state = JobState.IN_PROGRESS
+    job.data.selected_file_path = f"/{LOCAL}/a.gcode"
+    response = put(client, "a.gcode", b"new", headers={"Overwrite": "?1"})
+    assert response.status == 409
+    assert (gcodes / "a.gcode").read_text() == "G28\n"
+    events = sent_events(daemon.prusa_link.printer.event_cb)
+    assert [event[:2] for event in events] == [
+        (Event.TRANSFER_ABORTED, Source.WUI)]
+    assert transfer.type == TransferType.NO_TRANSFER
+    assert not list(gcodes.glob(".*.part"))
+
+
+def test_upload_print_started_meanwhile(client, upload, transfer, job,
+                                        daemon, gcodes):
+    """The print of the file starting during the upload stops the upload"""
+    def from_file(_path):
+        job.data.job_state = JobState.IN_PROGRESS
+        job.data.selected_file_path = f"/{LOCAL}/a.gcode"
+        return "text/x.gcode"
+
+    upload.return_value.from_file.side_effect = from_file
+    response = put(client, "a.gcode", b"new", headers={"Overwrite": "?1"})
+    assert response.status == 409
+    assert (gcodes / "a.gcode").read_text() == "G28\n"
+    events = sent_events(daemon.prusa_link.printer.event_cb)
+    assert [event[:2] for event in events] == [
+        (Event.TRANSFER_ABORTED, Source.WUI)]
+    assert transfer.type == TransferType.NO_TRANSFER
+    assert not list(gcodes.glob(".*.part"))
+
+
+def test_upload_ends_before_print(client, upload, transfer, daemon,
+                                  filesystem):
+    """The transfer is finished and released before the print starts"""
+    filesystem.get(f"/{LOCAL}").add("new.gcode")
+    event_cb = daemon.prusa_link.printer.event_cb
+    seen = []
+    daemon.prusa_link.command_queue.do_command.side_effect = \
+        lambda *_: seen.append((transfer.type, sent_events(event_cb)))
+    with patch.object(web_files, "StartPrint"):
+        put(client, "new.gcode", headers={"Print-After-Upload": "?1"})
+    assert len(seen) == 1
+    type_, events = seen[0]
+    assert type_ == TransferType.NO_TRANSFER
+    assert [event[0] for event in events] == [Event.TRANSFER_FINISHED]
 
 
 def test_upload_and_print(client, upload, daemon, filesystem):
