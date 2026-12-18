@@ -328,6 +328,14 @@ def test_restore_wrong_extension(client, wizard):
     assert upload_ini(client, name="settings.txt").status == 415
 
 
+def test_restore_without_file(client, wizard):
+    """The form sent without the file is a bad request, not a crash"""
+    body, content_type = multipart(fields={"other": "value"})
+    response = client.post("/wizard/restore", body=body,
+                           content_type=content_type)
+    assert response.status == 400
+
+
 # --- credentials ---
 
 def test_credentials(client, wizard, sn):

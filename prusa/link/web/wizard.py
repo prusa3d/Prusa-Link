@@ -249,6 +249,8 @@ def wizard_restore_post(req):
                             strict_parsing=app.strict_parsing,
                             file_callback=configfile_factory(req))
 
+        if 'file' not in form:
+            raise conditions.InvalidIniFileFormat()
         buffer = form['file'].value
         parse_settings(buffer)
 
@@ -406,8 +408,6 @@ def wizard_finish_post(req):
     # register printer
     if wizard.connect_token:
         printer.connection_from_settings(app.settings)
-        redirect_with_proxy(req, '/')
-    elif app.settings.service_connect.token:
         redirect_with_proxy(req, '/')
     else:
         # set connect connection
