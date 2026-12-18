@@ -133,7 +133,10 @@ setup(
     include_package_data=True,
     data_files=[('share/prusalink',
                  ['README.md', 'ChangeLog', 'CONTRIBUTING.md'])],
-    scripts=['prusalink-boot'],
+    # The images built before 1.0.0 run ~/.local/bin/prusalink-boot from
+    # rc.local, which stops on the first error, so keep installing it.
+    # The new images run their own root-owned copy instead.
+    scripts=['prusa/link/data/image_builder/prusalink-boot'],
     long_description=doc(),
     long_description_content_type="text/markdown",
     classifiers=[

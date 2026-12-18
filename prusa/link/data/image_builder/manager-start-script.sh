@@ -26,7 +26,7 @@ user_site=$(su $username -c "python -m site --user-site")
 set_up_port "/dev/ttyAMA0"
 message "/dev/ttyAMA0" "Starting PrusaLink";
 
-/home/$username/.local/bin/prusalink-boot
+/usr/local/sbin/prusalink-boot
 rm -f /run/prusalink/manager.pid
 export PYTHONOPTIMIZE=2
 PYTHONPATH=$user_site /home/$username/.local/bin/prusalink-manager -p "PYTHONPATH=$user_site /home/$username/.local/bin/" start
