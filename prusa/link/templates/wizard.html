@@ -98,7 +98,6 @@
             {# TODO: some prusa-link log to see what's happen. #}
 
             <a href={{ "/wizard" | prefixed }} class="btn btn-outline-light align-center" style="width: 200px;margin: 2em auto;display: block;">Refresh</a>
-            {# TODO: do some javascript call to check the printer, and then refresh is automaticaly #}
 
             {% else %}
 
@@ -109,7 +108,9 @@
             </div>
 
             <h2 class="align-center">
-                {% if not printer.type_string %}
+                {% if printer_state == 'reading' %}
+                    Detecting the printer...
+                {% elif not printer.type_string %}
                     {{ "Printer not recognized." }}
                 {% else %}
                     Original Prusa i3 {{ printer.type_string }}
@@ -118,13 +119,21 @@
 
             <div class="container navigation">
                 <div class="row">
-                {% if not conditions.ID %}
+                {% if printer_state == 'reading' %}
+                    <div class="col" style="text-align: center;">Reading the printer information...<br /><br />
+                        {% if gave_up %}
+                            The printer is slow to answer. Please <a href={{ "/wizard" | prefixed }}>refresh</a> this page, or check the connection of the printer.
+                        {% else %}
+                            This page reloads itself.
+                        {% endif %}
+                    </div>
+                {% elif printer_state == 'unsupported' %}
                     <div class="col" style="text-align: center;">Unfortunately your printer is not supported or running old firmware. To download the latest firmware, visit <a href="https://help.prusa3d.com/">help.prusa3d.com.</a><br /><br />
                         Only Original Prusa MK3, MK3S and MK3S+ printers are supported. If you think this is a bug, consider
                         starting a new thread on <a href="https://forum.prusaprinters.org/forum/prusa-connect-prusalink/">forum.prusaprinters.org</a>
                         or contacting support at info@prusa3d.com
                     </div>
-                {% elif not conditions.FW %}
+                {% elif printer_state == 'old_firmware' %}
                     <div class="col" style="text-align: center;">Firmware is not up-to-date, please update it!<br /><br />
                         You can download the latest stable firmware from the <a href="https://help.prusa3d.com/downloads" target="_blank">Prusa Downloads</a> page or <a href="https://github.com/prusa3d/Prusa-Firmware/releases/latest" target="_blank">Prusa-Firmware</a> github repository.<br />
                         Follow the instructions in this <a href="https://help.prusa3d.com/en/guide/upgrading-the-firmware-original-prusa-i3_24720" target="_blank">guide</a>.<br /><br />
