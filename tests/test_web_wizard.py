@@ -347,6 +347,15 @@ def test_credentials_invalid(client, wizard, sn):
     assert not wizard.digest
 
 
+def test_credentials_blank(client, wizard, sn):
+    """The blank credentials are refused, not a server error"""
+    response = form(client, "/wizard/credentials", username="",
+                    password="", repassword="")
+    assert location(response) == "/wizard/credentials"
+    assert wizard.errors["credentials"]["username"]
+    assert not wizard.digest
+
+
 def test_credentials_restored_digest(client, wizard, sn):
     """The restored digest stays, only the user name is checked"""
     wizard.digest = "restored"
@@ -381,11 +390,27 @@ def test_printer_post(client, wizard):
     assert wizard.printer_location == "Here"
 
 
+def test_printer_post_blank(client, wizard):
+    """The blank name and location do not break the wizard"""
+    wizard.errors["credentials"] = {}
+    response = form(client, "/wizard/printer", name="", location="")
+    assert location(response) == "/wizard/finish"
+    assert wizard.printer_name == ""
+    assert wizard.printer_location == ""
+
+
 # --- serial ---
 
 def test_serial_invalid(client, wizard, daemon):
     """The invalid S/N is refused"""
     assert location(form(client, "/wizard/serial", serial="x")) == \
+        "/wizard/serial"
+    assert wizard.errors["serial"]["not_valid"]
+
+
+def test_serial_blank(client, wizard, daemon):
+    """The blank S/N is refused, not a server error"""
+    assert location(form(client, "/wizard/serial", serial="")) == \
         "/wizard/serial"
     assert wizard.errors["serial"]["not_valid"]
 

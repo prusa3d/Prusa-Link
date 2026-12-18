@@ -272,13 +272,13 @@ def wizard_credentials_post(req):
     form = FieldStorage(req,
                         keep_blank_values=app.keep_blank_values,
                         strict_parsing=app.strict_parsing)
-    app.wizard.username = form.get('username', '')
+    app.wizard.username = form.get('username') or ''
 
     # Check, if the digest is loaded from an uploaded .ini file
     if not app.wizard.digest or \
             (form.get('password') and form.get('repassword')):
-        password = form.get('password', '')
-        repassword = form.get('repassword', '')
+        password = form.get('password') or ''
+        repassword = form.get('repassword') or ''
 
         if not app.wizard.check_credentials(password, repassword):
             redirect_with_proxy(req, '/wizard/credentials')
@@ -306,8 +306,8 @@ def wizard_printer_post(req):
     form = FieldStorage(req,
                         keep_blank_values=app.keep_blank_values,
                         strict_parsing=app.strict_parsing)
-    app.wizard.printer_name = form.get('name', '').strip()
-    app.wizard.printer_location = form.get('location', '').strip()
+    app.wizard.printer_name = (form.get('name') or '').strip()
+    app.wizard.printer_location = (form.get('location') or '').strip()
     redirect_with_proxy(req, '/wizard/finish')
 
 
@@ -339,7 +339,7 @@ def wizard_serial_set(req):
     form = FieldStorage(req,
                         keep_blank_values=app.keep_blank_values,
                         strict_parsing=app.strict_parsing)
-    wizard.serial = form.get('serial', '').strip()
+    wizard.serial = (form.get('serial') or '').strip()
 
     if not app.wizard.check_serial():
         redirect_with_proxy(req, '/wizard/serial')
