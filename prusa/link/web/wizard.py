@@ -196,15 +196,13 @@ def printer_state():
     a while after the printer connects. The unknown must not be taken for
     a problem, as the printer is not proved wrong.
     """
+    # A confirmed problem wins over a value that is not known yet
     if conditions.ID.state is CondState.NOK:
         return 'unsupported'
-    if conditions.ID.state is CondState.UNKNOWN:
-        return 'reading'
     if conditions.FW.state is CondState.NOK:
         return 'old_firmware'
-    if conditions.FW.state is CondState.UNKNOWN:
-        return 'reading'
-    if conditions.SN.state is CondState.UNKNOWN:
+    if CondState.UNKNOWN in (conditions.ID.state, conditions.FW.state,
+                             conditions.SN.state):
         return 'reading'
     return 'ready'
 

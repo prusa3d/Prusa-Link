@@ -236,6 +236,16 @@ def test_first_page_repeated_retry(client, wizard, monkeypatch):
     assert "url=/wizard?retry=2" in text
 
 
+def test_first_page_old_firmware_before_id_is_known(client, wizard,
+                                                    monkeypatch):
+    """The old firmware is not hidden by a not yet read printer type"""
+    set_conditions(monkeypatch, id_state=CondState.UNKNOWN,
+                   fw_state=CondState.NOK)
+    text = client.get("/wizard", accept="text/html").text
+    assert OLD_FIRMWARE in text
+    assert READING not in text
+
+
 def test_first_page_starting(client, wizard, daemon, monkeypatch):
     """Without the printer object the page waits and reloads"""
     set_conditions(monkeypatch)
