@@ -197,6 +197,9 @@ def printer_state():
     a problem, as the printer is not proved wrong.
     """
     # A confirmed problem wins over a value that is not known yet
+    if conditions.RPI_ENABLED.state is CondState.NOK:
+        # The communication broke and the printer is being reset
+        return 'comm_failed'
     if conditions.ID.state is CondState.NOK:
         return 'unsupported'
     if conditions.FW.state is CondState.NOK:

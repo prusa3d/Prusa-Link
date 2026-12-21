@@ -120,6 +120,7 @@ def test_proxy_prefix(client, wizard):
 
 UNSUPPORTED = "not supported or running old firmware"
 OLD_FIRMWARE = "Firmware is not up-to-date"
+COMM_FAILED = "Communication with the printer failed"
 READING = "Reading the printer information"
 REFRESH = '<meta http-equiv="refresh"'
 RELOAD_1 = f'content="{web_wizard.RELOAD_SECONDS}; url=/wizard?retry=1"'
@@ -226,6 +227,55 @@ def test_first_page_bad_retry(client, wizard, monkeypatch, retry):
     text = client.get("/wizard", query={"retry": retry},
                       accept="text/html").text
     assert RELOAD_1 in text
+
+
+def test_first_page_communication_failed(client, wizard, monkeypatch):
+    """A broken communication is reported and the page reloads"""
+    set_conditions(monkeypatch, id_state=CondState.UNKNOWN,
+                   fw_state=CondState.UNKNOWN, sn_state=CondState.UNKNOWN)
+    monkeypatch.setattr(conditions.RPI_ENABLED, "_state", CondState.NOK)
+    text = client.get("/wizard", accept="text/html").text
+    assert COMM_FAILED in text
+    assert READING not in text
+    assert UNSUPPORTED not in text
+    assert REFRESH in text
+
+
+def test_first_page_communication_not_recovered(client, wizard, monkeypatch):
+    """After the last reload the page asks for a manual refresh"""
+    set_conditions(monkeypatch)
+    monkeypatch.setattr(conditions.RPI_ENABLED, "_state", CondState.NOK)
+    query = {"retry": web_wizard.MAX_RELOADS}
+    text = client.get("/wizard", query=query, accept="text/html").text
+    assert COMM_FAILED in text
+    assert "did not recover" in text
+    assert REFRESH not in text
+
+
+@pytest.fixture(name="restore_conditions")
+def restore_conditions_fixture():
+    """Puts back the states of the whole conditions tree after a test"""
+    tree = list(conditions.ROOT_COND)
+    states = {cond: cond.state for cond in tree}
+    yield
+    for cond, state in states.items():
+        cond._state = state  # pylint: disable=protected-access
+
+
+def test_first_page_communication_failed_breaks_children(
+        client, wizard, monkeypatch, restore_conditions):
+    """The real failure breaks ID, FW and SN too, yet it is not reported as
+    an unsupported printer, nor as an old firmware"""
+    # pylint: disable=unused-argument
+    set_conditions(monkeypatch)
+    conditions.RPI_ENABLED.state = CondState.NOK
+    assert conditions.ID.state is CondState.NOK
+    assert conditions.FW.state is CondState.NOK
+    text = client.get("/wizard", accept="text/html").text
+    assert COMM_FAILED in text
+    assert UNSUPPORTED not in text
+    assert OLD_FIRMWARE not in text
+    assert REFRESH in text
 
 
 def test_first_page_repeated_retry(client, wizard, monkeypatch):

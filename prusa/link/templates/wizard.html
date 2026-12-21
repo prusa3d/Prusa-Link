@@ -127,6 +127,14 @@
                             This page reloads itself.
                         {% endif %}
                     </div>
+                {% elif printer_state == 'comm_failed' %}
+                    <div class="col" style="text-align: center;">Communication with the printer failed, it is being reset.<br /><br />
+                        {% if gave_up %}
+                            The printer did not recover. Please <a href={{ "/wizard" | prefixed }}>refresh</a> this page, or power cycle the printer.
+                        {% else %}
+                            This page reloads itself and the message disappears once the printer recovers.
+                        {% endif %}
+                    </div>
                 {% elif printer_state == 'unsupported' %}
                     <div class="col" style="text-align: center;">Unfortunately your printer is not supported or running old firmware. To download the latest firmware, visit <a href="https://help.prusa3d.com/">help.prusa3d.com.</a><br /><br />
                         Only Original Prusa MK3, MK3S and MK3S+ printers are supported. If you think this is a bug, consider
