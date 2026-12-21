@@ -228,6 +228,14 @@ def test_first_page_bad_retry(client, wizard, monkeypatch, retry):
     assert RELOAD_1 in text
 
 
+def test_first_page_repeated_retry(client, wizard, monkeypatch):
+    """A repeated counter does not fail, the first value counts"""
+    set_conditions(monkeypatch, fw_state=CondState.UNKNOWN)
+    query = [("retry", "1"), ("retry", "2")]
+    text = client.get("/wizard", query=query, accept="text/html").text
+    assert "url=/wizard?retry=2" in text
+
+
 def test_first_page_starting(client, wizard, daemon, monkeypatch):
     """Without the printer object the page waits and reloads"""
     set_conditions(monkeypatch)

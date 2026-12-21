@@ -183,8 +183,9 @@ RELOAD_SECONDS = 5
 def reload_count(req):
     """Return how many times was the first page reloaded in a row"""
     try:
-        return max(int(req.args.get('retry', 0)), 0)
-    except ValueError:
+        # A repeated key gives a list, take the first value
+        return max(int(req.args.getfirst('retry', 0)), 0)
+    except (ValueError, TypeError):
         return 0
 
 
